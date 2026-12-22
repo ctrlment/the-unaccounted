@@ -1,6 +1,6 @@
 {
   "name": "the-unaccounted",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,7 +11,12 @@
     "build:solo": "vite build --mode solo --outDir ../dist/solo --emptyOutDir",
     "start": "node dist/server.js",
     "test": "vitest run",
-    "test:browser": "node tests/browser.mjs"
+    "test:browser": "node tests/browser.mjs",
+    "test:audio": "node tests/audio.mjs",
+    "photos": "node tests/shots.mjs . shots/after high",
+    "assets:characters": "python3 tools/sculpt.py",
+    "assets:level": "tsx tools/build-level.ts client/public/level 80",
+    "assets:textures": "sh tools/pack-textures.sh"
   },
   "dependencies": {
     "react": "^19.3.1",
@@ -21,6 +26,7 @@
     "three": "^0.188.0"
   },
   "devDependencies": {
+    "@gltf-transform/cli": "^4.5.1",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
@@ -28,7 +34,9 @@
     "@vitejs/plugin-react": "^6.4.0",
     "concurrently": "^10.1.0",
     "esbuild": "^0.28.2",
+    "meshoptimizer": "^1.3.0",
     "playwright": "^1.66.1",
+    "sharp": "^0.35.6",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",
     "vite": "^8.4.5",

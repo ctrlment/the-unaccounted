@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import type { Stats } from './perf'
 import { Lobby, PlayerSnap, Result, World } from '../../shared/types'
 
 export type Panel =
@@ -9,17 +10,19 @@ export type Panel =
 export interface Prompt { label: string; kind: string; id?: number | string; hold?: boolean }
 
 export interface Settings {
-  sensitivity: number; volume: number; brightness: number; quality: 'low' | 'medium' | 'high' | 'ultra'
+  sensitivity: number; volume: number; effects: number; ambience: number; music: number; stats: boolean; brightness: number; quality: 'low' | 'medium' | 'high' | 'ultra'
   fov: number; scale: number; binds: Record<string, string>
   flashes: boolean; scares: 'full' | 'reduced'; sway: boolean; subtitles: boolean
 }
+
+export interface BenchResult { average: number; low: number; frame: number; gpu: number | null; calls: number; triangles: number; width: number; height: number; device: string; quality: string; capped: boolean }
 
 export interface State {
   screen: 'loading' | 'menu' | 'join' | 'settings' | 'help' | 'credits' | 'lobby' | 'game' | 'results'
   name: string; id: string; lobby: Lobby | null; world: World | null; me: PlayerSnap | null; team: PlayerSnap[]
   panel: Panel; prompt: Prompt | null; says: { id: number; text: string }[]; caption: string; error: string
   stamina: number; place: string; result: Result | null; wrong: number; hurt: number; status: string
-  time: number; settings: Settings; loading: number; intro: number; fps: number; touch: boolean; watching: string; heard: number | null; chat: { id: number; name: string; text: string }[]
+  time: number; settings: Settings; loading: number; intro: number; stats: Stats | null; bench: BenchResult | null; benching: boolean; touch: boolean; watching: string; heard: number | null; chat: { id: number; name: string; text: string }[]
 }
 
 export const BINDS: Record<string, [string, string]> = {
@@ -31,7 +34,7 @@ export const keyName = (code: string) => code.replace(/^Key|^Digit/, '').replace
 
 const defaults: Settings = {
   fov: 72, scale: 1, binds: Object.fromEntries(Object.entries(BINDS).map(([k, v]) => [k, v[1]])),
-  sensitivity: 1, volume: 0.8, brightness: 1, quality: matchMedia('(pointer: coarse)').matches ? 'medium' : 'high',
+  sensitivity: 1, volume: 0.8, effects: 1, ambience: 0.8, music: 0.7, stats: false, brightness: 1, quality: matchMedia('(pointer: coarse)').matches ? 'medium' : 'high',
   flashes: !matchMedia('(prefers-reduced-motion: reduce)').matches, scares: 'full', sway: !matchMedia('(prefers-reduced-motion: reduce)').matches, subtitles: true
 }
 
@@ -48,7 +51,7 @@ export const save = (key: string, value: unknown) => {
 const merge = (s: Partial<Settings>): Settings => ({ ...defaults, ...s, binds: { ...defaults.binds, ...s.binds } })
 
 export let state: State = {
-  screen: 'loading', loading: 0, intro: -1, fps: 0, name: load('name', ''), id: '', lobby: null, world: null, me: null, team: [], panel: null, prompt: null,
+  screen: 'loading', loading: 0, intro: -1, stats: null, bench: null, benching: false, name: load('name', ''), id: '', lobby: null, world: null, me: null, team: [], panel: null, prompt: null,
   says: [], caption: '', error: '', stamina: 1, place: '', result: null, wrong: 0, hurt: 0, status: '', time: 0,
   settings: merge(load<Partial<Settings>>('settings', {})), touch: matchMedia('(pointer: coarse)').matches, watching: '', heard: null, chat: []
 }

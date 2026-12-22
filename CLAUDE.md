@@ -14,7 +14,9 @@ Browser horror game. React, TypeScript, Three.js, Node, Socket.IO.
 - `docs/architecture.md`: how the parts fit and what the server trusts
 - `docs/deployment.md`: running it, hosting it, custom domains, HTTPS
 - `docs/status.md`: what is finished and what is not
-- `docs/asset-licenses.md`: where art, sound and fonts come from
+- `docs/testing.md`: the tests, the bad connection, measuring speed
+- `docs/asset-licenses.md`: where art, sound and fonts come from, and what is missing
 - `docs/blueprints/001-playable-foundation.md`: Phase 1
 - `docs/blueprints/002-studio-quality.md`: materials, lighting, director, interface
 - `docs/blueprints/003-public-server.md`: the live server and how updates reach it
+- `docs/blueprints/004-production-refinement.md`: baked light, skeletons, recorded sound, measurement

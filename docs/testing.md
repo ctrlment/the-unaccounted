@@ -1,0 +1,22 @@
+# Testing
+
+Stop any running copy first. Set `CHROME_PATH` if Playwright's own browser is not installed.
+
+| Command | Checks |
+| --- | --- |
+| `npm test` | Rules, 300 solvable seeds, a two player match, a six player match on a bad connection |
+| `npm run build` with `VITE_TEST=1`, then `npm run test:browser` | A full match in separate browsers, one phone sized |
+| Same build, then `npm run test:audio` | Sound starts after a click, left and right, distance, walls, echo, every recording |
+| Same build, then `npm run photos` | Photos and measurements from fixed cameras |
+
+`VITE_TEST=1` exposes a test handle on the page. Never release a build made with it.
+
+## The bad connection
+
+`tests/stress.test.ts` puts four of the six players behind a proxy that adds 90 to 150 ms each way and holds 2% of packets for a further 260 ms. WebSocket runs on TCP, so a lost packet arrives late instead of never.
+
+Set `STRESS_LOG=1` to print progress.
+
+## Measuring on a real computer
+
+Settings, Run benchmark. It walks a fixed route for 25 seconds and shows the graphics card, average, slowest 1% and frame time. Browsers cannot exceed the screen's refresh rate.

@@ -1,28 +1,39 @@
 import * as THREE from 'three'
 import {
-  CELL, FIXTURES, GH, GW, ROOM_NAMES, ROOM_X, ROOM_Y, SYMBOL_SPOTS, WALL_H, circleFree, doors, hides, isFloor, roomAt, sight, slide, toCell, toWorld
+  CELL, FIXTURES, GH, GW, ROOM_NAMES, ROOM_X, ROOM_Y, SYMBOL_SPOTS, WALL_H, circleFree, doorAt, doors, grid, hides, isFloor, roomAt, sight, slide, solidAt, toCell, toWorld
 } from '../../shared/map'
 import { CROUCH, GameEvent, HUNTER_SPEED, PlayerSnap, RUN, Snap, WALK, World } from '../../shared/types'
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
-import { Ground, ambience, heartbeat, hush, listen, occlude, play, step, unlock } from './audio'
+import { Ground, ambience, hush, listen, occlude, play, step, unlock, vitals } from './audio'
 import { MenuScene } from './menuScene'
-import { LightSpot, buildFacility } from './facility'
-import { Materials, loadMaterials } from './materials'
+import { Beacon, Lamp, SCREENS, SIGN_NAMES, doorSigns } from './facility'
+import { Level, loadLevel } from './level'
+import { light } from './lighting'
+import { Materials, base, loadMaterials } from './materials'
 import {
-  adopt, buildChair, buildDoor, buildFixtures, buildHand, buildItem, buildMannequin, buildPerson, buildRemnant, buildTank
+  Person, adopt, buildChair, buildDoor, buildFixtures, buildHand, buildItem, buildPalm, buildPanes, buildTank, newMannequin, newRemnant
 } from './models'
+import { Perf } from './perf'
+import { Body, Pose, loadBody, rest } from './rig'
 import { Post } from './post'
-import { isSolo, onEvent, send, snaps } from './net'
+import { isSolo, leave, onEvent, send, snaps } from './net'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+import { lit } from './lighting'
 import { Prompt, caption, set, state } from './store'
 import { labelTexture, screenTexture, symbolTexture } from './textures'
 
 const QUALITY = {
-  low: { ratio: 0.8, lights: 2, shadow: 0, dust: 0, post: 0 },
-  medium: { ratio: 1.25, lights: 3, shadow: 512, dust: 90, post: 0 },
-  high: { ratio: 1.6, lights: 4, shadow: 1024, dust: 160, post: 1 },
-  ultra: { ratio: 2, lights: 6, shadow: 2048, dust: 260, post: 2 }
+  low: { ratio: 0.8, shine: 0, shadow: 0, dust: 0, post: 0 },
+  medium: { ratio: 1.25, shine: 1, shadow: 768, dust: 90, post: 0 },
+  high: { ratio: 1.6, shine: 1, shadow: 1536, dust: 160, post: 1 },
+  ultra: { ratio: 2, shine: 1, shadow: 2048, dust: 260, post: 2 }
 }
 export const INTRO = 11
+const TICK = 1 / 120
+
+const screenShape = new THREE.PlaneGeometry(0.56, 0.4)
 
 interface Candidate extends Prompt { x: number; y: number; z: number }
 interface Ghost { object: THREE.Object3D; life: number; tick?: (dt: number, life: number) => void; end?: () => void }
@@ -30,24 +41,39 @@ interface Ghost { object: THREE.Object3D; life: number; tick?: (dt: number, life
 const lerpAngle = (a: number, b: number, t: number) => a + (((((b - a) % (Math.PI * 2)) + Math.PI * 3) % (Math.PI * 2)) - Math.PI) * t
 
 export class Engine {
-  private readonly renderer: THREE.WebGLRenderer
   private readonly scene = new THREE.Scene()
   private readonly camera = new THREE.PerspectiveCamera(74, 1, 0.05, 70)
   private readonly menu: MenuScene
   private readonly ambient = new THREE.HemisphereLight(0x7f9490, 0x191611, 0.5)
   private readonly torch = new THREE.SpotLight(0xfff0d0, 0, 30, 0.7, 0.85, 1)
-  private readonly pool: THREE.PointLight[] = []
-  private lamps: LightSpot[] = []
-  private readonly doorParts: ReturnType<typeof buildDoor>[] = []
+  private readonly accent = new THREE.PointLight(0xffc98a, 0, 12, 1.6)
+  private readonly mate = new THREE.SpotLight(0xffeccb, 0, 13, 0.42, 0.75, 1.5)
+  private readonly lamps: Lamp[]
+  private readonly beacons: Beacon[]
+  private readonly tubes: THREE.InstancedMesh
+  private readonly globes: THREE.InstancedMesh
   private readonly doorSwing: number[] = doors.map(() => 0)
+  private readonly doorMeshes: THREE.InstancedMesh[] = []
+  private readonly doorLamps: THREE.InstancedMesh
+  private readonly level: Level
+  private readonly perf: Perf
+  private readonly palm: THREE.Object3D
+  private gesture = 1
+  private readonly power = new Float32Array(20)
+  private readonly phantoms: Body[] = []
+  private steady = 0
+  private shadowKey = ''
+  private shadowSkip = 0
+  private remainder = 0
+  private bench: { t: number; frames: number[] } | null = null
   private readonly fixtures: ReturnType<typeof buildFixtures>
   private readonly tank: ReturnType<typeof buildTank>
   private readonly items = new Map<number, THREE.Object3D>()
   private readonly signs = new THREE.Group()
-  private readonly people = new Map<string, ReturnType<typeof buildPerson> & { x: number; z: number; walked: number }>()
-  private readonly remnant: ReturnType<typeof buildRemnant>
-  private readonly head: ReturnType<typeof buildRemnant>
-  private readonly televisions: { mesh: THREE.Mesh; material: THREE.MeshBasicMaterial; x: number; z: number }[] = []
+  private readonly people = new Map<string, { person: Person; reach: number }>()
+  private readonly remnant: Body
+  private readonly head: Body
+  private readonly televisions: { material: THREE.MeshBasicMaterial; x: number; z: number }[] = []
   private readonly dust: THREE.Points
   private ghosts: Ghost[] = []
   private world: World | null = null
@@ -71,7 +97,6 @@ export class Engine {
   private sinceMove = 0
   private sinceHud = 0
   private prev = 0
-  private last = 0
   private frame = 0
   private stick = { id: -1, ox: 0, oy: 0, x: 0, y: 0 }
   private look = { id: -1, x: 0, y: 0 }
@@ -80,7 +105,7 @@ export class Engine {
   private watch = 0
   private padHeld = 0
   private quality = ''
-  private monsterAt = { x: 0, z: 0, yaw: 0, speed: 0 }
+  private monsterAt = { x: 0, z: 0 }
   private readonly cleanup: (() => void)[] = []
   private readonly hand: THREE.Object3D
   private readonly carry = new THREE.Group()
@@ -89,10 +114,10 @@ export class Engine {
   private readonly outages = new Map<number, number>()
   private readonly slow = new Map<number, number>()
   private post: Post | null = null
-  private readonly rooms: THREE.Object3D[] = []
   private sinceCull = 9
   private lean = 0
   private exposure = 1.2
+  private iris = 1
   private intro = -1
   private murmur = 12
   private pace = 16
@@ -101,77 +126,198 @@ export class Engine {
   private hurtGlow = 0
 
   static async create(canvas: HTMLCanvasElement, progress: (k: number) => void) {
-    const materials = await loadMaterials(progress)
-    adopt(materials)
-    return new Engine(canvas, materials)
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' })
+    let done = 0
+    const step = () => progress(Math.min(1, ++done / 28))
+    try {
+      const materials = await loadMaterials(renderer, step)
+      adopt(materials)
+      const gltf = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
+      const prop = async (name: string) => {
+        try { return (await gltf.loadAsync(base(`props/${name}.glb`))).scene } catch { return null } finally { step() }
+      }
+      const [level, camera, cup] = await Promise.all([
+        loadLevel(materials).then(l => (step(), l)), prop('AntiqueCamera'), prop('DiffuseTransmissionTeacup'),
+        loadBody('remnant').then(step), loadBody('person'), loadBody('grip'), loadBody('open').then(step)
+      ])
+      return new Engine(canvas, renderer, materials, level, camera, cup)
+    } catch (error) {
+      renderer.dispose()
+      throw error
+    }
   }
 
-  private constructor(private readonly canvas: HTMLCanvasElement, materials: Materials) {
+  private constructor(
+    private readonly canvas: HTMLCanvasElement, private readonly renderer: THREE.WebGLRenderer,
+    materials: Materials, level: Level, tripod: THREE.Object3D | null, cup: THREE.Object3D | null
+  ) {
+    this.level = level
+    this.lamps = level.lamps
+    this.beacons = level.beacons
+    this.perf = new Perf(renderer)
     this.menu = new MenuScene(materials)
     this.fixtures = buildFixtures()
     this.tank = buildTank()
-    this.remnant = buildRemnant()
-    this.head = buildRemnant()
+    this.remnant = newRemnant()
+    this.head = newRemnant()
     this.hand = buildHand()
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' })
-    this.renderer.shadowMap.type = THREE.PCFShadowMap
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping
+    this.palm = buildPalm()
+    renderer.shadowMap.type = THREE.PCFShadowMap
+    renderer.shadowMap.autoUpdate = false
+    renderer.toneMapping = THREE.ACESFilmicToneMapping
     const s = this.scene
     s.background = new THREE.Color(0x030404)
-    s.fog = new THREE.FogExp2(0x050707, 0.062)
-    const pmrem = new THREE.PMREMGenerator(this.renderer)
+    s.fog = new THREE.FogExp2(0x050707, 0.03)
+    const pmrem = new THREE.PMREMGenerator(renderer)
     s.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
-    s.environmentIntensity = 0.05
     pmrem.dispose()
-    const built = buildFacility(materials)
-    this.lamps = built.lights
-    built.group.traverse(o => { if (o.userData.room >= 0) this.rooms.push(o) })
-    s.add(built.group, this.fixtures.group, this.tank.group, this.signs, this.ambient, this.remnant.group)
-    this.torch.position.set(0.2, -0.17, -0.62)
+    s.add(level.group, buildPanes(), this.fixtures.group, this.tank.group, this.signs, this.ambient, this.accent, this.mate, this.mate.target, this.remnant.group)
+    this.torch.position.set(0.2, -0.17, -0.3)
     this.torch.target.position.set(0, 0.02, -7)
     this.torch.map = materials.torch
     this.hand.position.set(0.23, -0.2, -0.4)
     this.hand.scale.setScalar(0.8)
-    this.hand.rotation.set(0.05, 0.06, 0)
-    this.carry.add(this.torch, this.torch.target, this.hand)
+    this.palm.visible = false
+    this.palm.scale.setScalar(0.85)
+    this.carry.add(this.torch, this.torch.target, this.hand, this.palm)
     s.add(this.carry)
-    this.torch.shadow.camera.near = 0.25
-    this.torch.shadow.bias = -0.0012
-    this.torch.shadow.normalBias = 0.03
-    this.torch.shadow.radius = 2
+    this.torch.shadow.camera.near = 0.45
+    this.torch.shadow.bias = -0.0009
+    this.torch.shadow.normalBias = 0.022
+    this.torch.shadow.radius = 2.4
     occlude((x, z) => !!this.world && !sight(this.pos.x, this.pos.z, x, z, this.world))
     this.head.group.visible = false
     this.camera.add(this.head.group)
     s.add(this.camera)
-    for (const d of doors) {
-      const part = buildDoor()
-      part.pivot.position.set(toWorld(d.x) - (d.vertical ? 0 : 0.7), 0, toWorld(d.y) + (d.vertical ? 0.7 : 0))
-      part.pivot.rotation.y = d.vertical ? Math.PI / 2 : 0
-      s.add(part.pivot)
-      this.doorParts.push(part)
+
+    const matrix = new THREE.Matrix4(), turn = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1)
+    this.tubes = new THREE.InstancedMesh(new THREE.CapsuleGeometry(0.019, 1.2, 3, 8).rotateZ(Math.PI / 2), new THREE.MeshBasicMaterial(), this.lamps.length * 2)
+    this.lamps.forEach((l, i) => {
+      turn.setFromEuler(new THREE.Euler(0, l.tilt ? 0.12 : 0, l.tilt))
+      for (const k of [0, 1]) this.tubes.setMatrixAt(i * 2 + k, matrix.compose(new THREE.Vector3(l.x, l.y, l.z + (k ? 0.032 : -0.032)), turn, one))
+    })
+    this.globes = new THREE.InstancedMesh(new THREE.SphereGeometry(0.05, 14, 10).scale(0.95, 1.35, 0.8), new THREE.MeshBasicMaterial(), this.beacons.length)
+    this.beacons.forEach((l, i) => this.globes.setMatrixAt(i, matrix.compose(new THREE.Vector3(l.x, l.y, l.z), turn.setFromEuler(new THREE.Euler(0, Math.atan2(l.nx, l.nz), 0)), one)))
+    for (const m of [this.tubes, this.globes]) {
+      m.frustumCulled = false
+      for (let i = 0; i < m.count; i++) m.setColorAt(i, new THREE.Color(0))
+      s.add(m)
     }
-    for (const [cx, z, up] of [[2, 9, 1], [8, 9, 1], [16, 9, 1], [21, 9, 1], [29, 9, 1], [34, 9, 1], [2, 22, -1], [8, 22, -1], [16, 22, -1], [21, 22, -1], [29, 22, -1], [34, 22, -1]]) {
-      const box = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.56, 0.36), new THREE.MeshStandardMaterial({ color: 0x5f5a49, roughness: 0.55, normalMap: materials.metal.normalMap }))
-      box.position.set(toWorld(cx), 2.2, z * CELL + up * 0.24)
-      const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.04, 0.4), new THREE.MeshStandardMaterial({ color: 0x3a3d38, roughness: 0.5, metalness: 0.6 }))
-      bracket.position.set(toWorld(cx), 1.9, z * CELL + up * 0.2)
-      s.add(bracket)
+
+    const panel = buildDoor()
+    panel.updateMatrixWorld(true)
+    panel.traverse(o => {
+      if (!(o instanceof THREE.Mesh)) return
+      const m = new THREE.InstancedMesh(o.geometry, o.material, doors.length)
+      m.castShadow = m.receiveShadow = true
+      this.doorMeshes.push(m)
+    })
+    this.doorMeshes.push(new THREE.InstancedMesh(
+      new THREE.PlaneGeometry(0.46, 0.66).translate(0.7, 1.52, 0),
+      new THREE.MeshStandardMaterial({ color: 0x8aa49a, transparent: true, opacity: 0.3, roughness: 0.08, side: THREE.DoubleSide, depthWrite: false }), doors.length))
+    this.doorLamps = new THREE.InstancedMesh(new THREE.SphereGeometry(0.018, 10, 8).scale(1, 1, 2.4).translate(1.24, 1.27, 0), new THREE.MeshBasicMaterial(), doors.length)
+    this.doorMeshes.push(this.doorLamps)
+    for (const m of this.doorMeshes) {
+      m.frustumCulled = false
+      s.add(m)
+    }
+
+    const words = document.createElement('canvas')
+    words.width = 512
+    words.height = 1024
+    const g = words.getContext('2d')!
+    SIGN_NAMES.forEach((n, i) => {
+      g.fillStyle = '#1b211d'
+      g.fillRect(0, i * 96, 512, 96)
+      g.strokeStyle = '#8d9282'
+      g.lineWidth = 3
+      g.strokeRect(9, i * 96 + 9, 494, 78)
+      g.fillStyle = '#d8d4c0'
+      g.font = '600 52px "Barlow Condensed", "Arial Narrow", sans-serif'
+      g.textAlign = 'center'
+      g.textBaseline = 'middle'
+      g.fillText(n, 256, i * 96 + 51, 460)
+    })
+    const print = new THREE.CanvasTexture(words)
+    print.colorSpace = THREE.SRGBColorSpace
+    print.anisotropy = 8
+    const plates = doorSigns().map(d => {
+      const plate = new THREE.PlaneGeometry(0.84, 0.158), uv = plate.attributes.uv
+      for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - ((d.text + 1 - uv.getY(i)) * 96) / 1024)
+      return plate.rotateY(Math.atan2(d.nx, d.nz)).translate(d.x, 2.47, d.z)
+    })
+    s.add(new THREE.Mesh(mergeGeometries(plates), lit(new THREE.MeshStandardMaterial({ map: print, roughness: 0.55 }), 'probe')))
+
+    for (const [cx, z, up] of SCREENS) {
       const material = new THREE.MeshBasicMaterial({ color: 0x070b0a })
-      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.58, 0.42), material)
-      mesh.position.set(toWorld(cx), 2.2, z * CELL + up * 0.43)
+      const mesh = new THREE.Mesh(screenShape, material)
+      mesh.position.set(toWorld(cx), 2.2, z * CELL + up * 0.424)
       mesh.rotation.y = up > 0 ? 0 : Math.PI
-      s.add(box, mesh)
-      this.televisions.push({ mesh, material, x: toWorld(cx), z: z * CELL })
+      s.add(mesh)
+      this.televisions.push({ material, x: toWorld(cx), z: z * CELL })
     }
+    const settle = (o: THREE.Object3D, height: number, x: number, y: number, z: number, ry: number) => {
+      const box = new THREE.Box3().setFromObject(o), size = box.getSize(new THREE.Vector3()), k = height / size.y
+      const holder = new THREE.Group()
+      o.position.sub(new THREE.Vector3((box.min.x + box.max.x) / 2, box.min.y, (box.min.z + box.max.z) / 2))
+      holder.add(o)
+      holder.scale.setScalar(k)
+      holder.position.set(x, y, z)
+      holder.rotation.y = ry
+      holder.traverse(c => {
+        if (!(c instanceof THREE.Mesh)) return
+        const old = c.material as THREE.MeshStandardMaterial
+        c.material = lit(new THREE.MeshStandardMaterial({ map: old.map, normalMap: old.normalMap, roughnessMap: old.roughnessMap, metalnessMap: old.metalnessMap, roughness: old.roughness, metalness: old.metalness, color: old.color }), 'probe')
+        c.castShadow = c.receiveShadow = true
+      })
+      s.add(holder)
+      this.antiques.push(holder)
+      return holder
+    }
+    if (tripod) settle(tripod, 1.55, toWorld(20) + 0.1, 0, toWorld(2), Math.PI / 2)
+    if (cup) {
+      const hall = settle(cup, 0.075, toWorld(16) + 0.35, 1.053, toWorld(25) - 0.12, 0.8)
+      for (const [x, y, z, r] of [[toWorld(17) + 0.4, 0.797, toWorld(3) - 0.2, 2.4], [toWorld(2) - 0.45, 0.797, toWorld(28) + 0.18, 4]]) {
+        const other = hall.clone()
+        other.position.set(x, y, z)
+        other.rotation.y = r
+        this.antiques.push(other)
+        s.add(other)
+      }
+    }
+
     const dust = new THREE.BufferGeometry()
     const p = new Float32Array(260 * 3)
     for (let i = 0; i < p.length; i++) p[i] = Math.random() * 9
     dust.setAttribute('position', new THREE.BufferAttribute(p, 3))
-    this.dust = new THREE.Points(dust, new THREE.PointsMaterial({ color: 0xd8d2b8, size: 0.013, transparent: true, opacity: 0.5 }))
+    this.dust = new THREE.Points(dust, new THREE.PointsMaterial({ color: 0xd8d2b8, size: 0.011, transparent: true, opacity: 0.4 }))
     this.dust.frustumCulled = false
     s.add(this.dust)
+    this.remnant.onStep = null
     this.bind()
     this.frame = requestAnimationFrame(this.loop)
+  }
+
+  private hangAll() {
+    this.hung = true
+    this.nearDoors.forEach((i, slot) => {
+      const d = doors[i], k = this.doorSwing[i], angle = (d.vertical ? Math.PI / 2 : 0) + k * k * (3 - 2 * k) * 1.5
+      const m = this.hinge.makeRotationY(angle).setPosition(toWorld(d.x) - (d.vertical ? 0 : 0.7), 0, toWorld(d.y) + (d.vertical ? 0.7 : 0))
+      for (const mesh of this.doorMeshes) mesh.setMatrixAt(slot, m)
+      this.doorLamps.setColorAt(slot, this.tint.setHex(this.doorTint[i] ?? 0x2c7a4c))
+    })
+    for (const mesh of this.doorMeshes) {
+      mesh.count = this.nearDoors.length
+      mesh.instanceMatrix.needsUpdate = true
+    }
+    if (this.doorLamps.instanceColor) this.doorLamps.instanceColor.needsUpdate = true
+  }
+  private readonly hinge = new THREE.Matrix4()
+
+  private phantom() {
+    const b = this.phantoms.pop() ?? newRemnant()
+    b.reset()
+    return b
   }
 
   dispose() {
@@ -188,6 +334,11 @@ export class Engine {
   private bind() {
     const typing = (e: Event) => e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement
     this.on(window, 'keydown', (e: KeyboardEvent) => {
+      if (e.code === 'F3') {
+        e.preventDefault()
+        set({ settings: { ...state.settings, stats: !state.settings.stats } })
+        return
+      }
       if (state.screen !== 'game' || typing(e)) return
       const is = (action: string) => state.settings.binds[action] === e.code
       if (this.intro >= 0) {
@@ -295,7 +446,7 @@ export class Engine {
 
   light() {
     if (state.me?.status !== 'ok') return
-    play('click')
+    play('torch')
     send('act', { kind: 'light' })
   }
   skip() {
@@ -323,7 +474,9 @@ export class Engine {
   press() {
     const p = state.prompt
     if (!p || state.panel) return
+    this.gesture = 0
     if (p.kind === 'panel') return set({ panel: { kind: p.id as 'breaker' | 'safe' | 'keypad' } })
+    this.gesture = 0
     if (p.hold) this.holding = true
     send('act', { kind: p.kind, id: p.id })
   }
@@ -334,6 +487,7 @@ export class Engine {
   }
 
   private event(e: GameEvent) {
+    if (e.type === 'document') play('paper')
     if (e.type === 'fix') {
       this.pos.x = e.x
       this.pos.z = e.z
@@ -341,6 +495,9 @@ export class Engine {
       const near = Math.hypot(e.x - this.pos.x, e.z - this.pos.z) < 14
       play(e.kind, { x: e.x, z: e.z }, near)
       if (e.kind === 'tread' && near) this.shake = Math.max(this.shake, 0.012)
+      if (e.kind === 'open' || e.kind === 'close' || e.kind === 'lever' || e.kind === 'pickup') for (const o of this.people.values()) {
+        if (Math.hypot(o.person.group.position.x - e.x, o.person.group.position.z - e.z) < 1.9) o.reach = 1
+      }
     } else if (e.type === 'hush') hush(e.seconds)
     else if (e.type === 'ping') {
       const color = '#' + e.color.toString(16).padStart(6, '0')
@@ -372,38 +529,53 @@ export class Engine {
     const full = state.settings.scares === 'full'
     switch (e.kind) {
       case 'figure': {
-        const r = buildRemnant()
-        this.haunt(r.group, e.x, e.z, 2.6, dt => r.animate(dt, 0, false, true), () => { this.dark = 0.35; play('whisper', at) })
+        const r = this.phantom()
+        this.haunt(r.group, e.x, e.z, 2.6, dt => r.update(dt, e.x, e.z, { ...rest, yaw: Math.atan2(e.x - this.pos.x, e.z - this.pos.z), watch: true }), () => { this.phantoms.push(r); this.dark = 0.35; play('whisper', at) })
         break
       }
       case 'crossing': {
-        const r = buildRemnant()
-        const sx = Math.cos(this.yaw), sz = -Math.sin(this.yaw)
-        this.haunt(r.group, e.x - sx * 1.6, e.z - sz * 1.6, 0.75, dt => {
-          r.group.position.x += sx * dt * 4.6
-          r.group.position.z += sz * dt * 4.6
-          r.group.rotation.y = this.yaw - Math.PI / 2
-          r.animate(dt, 6, true, false)
-        })
+        const r = this.phantom()
+        const sx = Math.cos(this.yaw), sz = -Math.sin(this.yaw), yaw = this.yaw - Math.PI / 2
+        let x = e.x - sx * 1.8, z = e.z - sz * 1.8
+        this.haunt(r.group, x, z, 0.85, dt => {
+          x += sx * dt * 4.4
+          z += sz * dt * 4.4
+          r.update(dt, x, z, { ...rest, yaw, chase: true })
+        }, () => this.phantoms.push(r))
         play('tread', at)
         break
       }
+      case 'glimpse': {
+        const r = this.phantom()
+        let caught = 0
+        this.haunt(r.group, e.x, e.z, 9, dt => {
+          const dx = e.x - this.pos.x, dz = e.z - this.pos.z, d = Math.hypot(dx, dz) || 1
+          r.update(dt, e.x, e.z, { ...rest, yaw: Math.atan2(dx, dz), watch: true })
+          if ((-Math.sin(this.yaw) * dx - Math.cos(this.yaw) * dz) / d > 0.86) caught += dt
+          if (caught > 0.07) this.ghosts.find(g => g.object === r.group)!.life = 0
+        }, () => {
+          this.phantoms.push(r)
+          if (caught) play('whisper', at)
+        })
+        break
+      }
       case 'double': {
-        const p = buildPerson(state.team.find(t => t.name === e.name)?.color ?? 0xa9a08a, e.name, true)
-        this.haunt(p.group, e.x, e.z, 2.4, dt => p.animate(dt, 0, false, false, true), () => { this.dark = 0.3; play('whisper', at) })
+        const p = new Person(state.team.find(t => t.name === e.name)?.color ?? 0xa9a08a, e.name)
+        const yaw = Math.atan2(this.pos.x - e.x, this.pos.z - e.z)
+        this.haunt(p.group, e.x, e.z, 2.8, dt => p.update(dt, e.x, e.z, { ...rest, yaw, torch: true }, true), () => { p.dispose(); this.dark = 0.3; play('whisper', at) })
         break
       }
       case 'mannequin': {
-        const m = buildMannequin()
+        const m = newMannequin()
         let seen = 0
-        this.haunt(m, e.x, e.z, 45, (dt, life) => {
-          const dx = m.position.x - this.pos.x, dz = m.position.z - this.pos.z, d = Math.hypot(dx, dz)
+        this.haunt(m.group, e.x, e.z, 45, (dt, life) => {
+          const dx = e.x - this.pos.x, dz = e.z - this.pos.z, d = Math.hypot(dx, dz)
           const facing = (-Math.sin(this.yaw) * dx - Math.cos(this.yaw) * dz) / (d || 1)
           if (facing > 0.6 && d < 10) {
             if (!seen) play('sting')
             seen += dt
-          }
-          if ((seen > 1.6 && facing < 0.2) || life < 0.1 || d > 14) this.ghosts.find(g => g.object === m)!.life = 0
+          } else m.update(dt, e.x, e.z, { ...rest, yaw: Math.atan2(dx, dz), target: this.camera.position })
+          if ((seen > 1.6 && facing < 0.2) || life < 0.1 || d > 14) this.ghosts.find(g => g.object === m.group)!.life = 0
         })
         break
       }
@@ -432,6 +604,11 @@ export class Engine {
         } })
         break
       }
+      case 'breath': play('breathing', at); break
+      case 'lull':
+        hush(7)
+        setTimeout(() => state.screen === 'game' && play('knock', { x: this.pos.x + Math.sin(this.yaw) * 1.2, z: this.pos.z + Math.cos(this.yaw) * 1.2 }), 7600)
+        break
       case 'creak':
         this.slow.set(e.arg, 1)
         play('creak', at)
@@ -474,7 +651,7 @@ export class Engine {
       this.signs.clear()
       for (const s of w.symbols) {
         const { spot } = SYMBOL_SPOTS[s.spot]
-        const m = new THREE.Mesh(new THREE.PlaneGeometry(1.12, 1.4), new THREE.MeshStandardMaterial({ map: symbolTexture(s.symbol, s.tally), transparent: true, roughness: 0.5, emissive: 0x2a0604 }))
+        const m = new THREE.Mesh(new THREE.PlaneGeometry(1.12, 1.4), lit(new THREE.MeshStandardMaterial({ map: symbolTexture(s.symbol, s.tally), transparent: true, roughness: 0.45, polygonOffset: true, polygonOffsetFactor: -4 }), 'probe'))
         m.position.set(spot.x, 1.72, spot.z)
         m.rotation.y = Math.atan2(spot.nx, spot.nz)
         this.signs.add(m)
@@ -504,7 +681,8 @@ export class Engine {
     paint('lever0', w.twin, w.power)
     paint('lever1', w.twin, w.power)
     paint('purge', w.purge, w.exit)
-    this.doorParts.forEach((d, i) => { (d.lamp.material as THREE.MeshBasicMaterial).color.setHex(w.locked[i] ? 0xd0221a : 0x2c7a4c) })
+    doors.forEach((_, i) => { this.doorTint[i] = w.locked[i] ? 0xd0221a : 0x2c7a4c })
+    this.hung = false
   }
 
   private sample(): { snap: Snap; at: (id: string) => PlayerSnap | undefined; mx: number; mz: number; myaw: number } | null {
@@ -545,14 +723,15 @@ export class Engine {
 
   private loop = (now: number) => {
     this.frame = requestAnimationFrame(this.loop)
-    const dt = Math.min(0.1, (now - this.prev) / 1000 || 0.016)
+    const raw = now - this.prev
+    const dt = Math.min(0.1, raw / 1000 || 0.016)
     this.prev = now
+    this.perf.frame(Math.min(500, raw))
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight, q = QUALITY[state.settings.quality]
-    this.pace += (Math.min(200, now - this.last) - this.pace) * 0.04
-    this.last = now
+    this.pace += (Math.min(200, raw) - this.pace) * 0.04
     this.settle += dt
-    if (state.screen === 'game' && this.settle > 2.5) {
-      const slow = this.pace > 23, quick = this.pace < 14.5
+    if (state.screen === 'game' && this.settle > 2.5 && !this.bench) {
+      const slow = this.pace > 21, quick = this.pace < 15
       if ((slow && this.adaptive > 0.6) || (quick && this.adaptive < 1)) {
         this.adaptive = Math.max(0.6, Math.min(1, this.adaptive + (slow ? -0.1 : 0.05)))
         this.settle = 0
@@ -565,39 +744,76 @@ export class Engine {
       this.quality = key
       this.renderer.setPixelRatio(ratio)
       this.renderer.setSize(w, h, false)
-      this.renderer.shadowMap.enabled = q.shadow > 0
-      this.torch.castShadow = q.shadow > 0
-      if (q.shadow) this.torch.shadow.mapSize.set(q.shadow, q.shadow)
       if (preset) {
+        this.renderer.shadowMap.enabled = this.torch.castShadow = q.shadow > 0
+        if (q.shadow) this.torch.shadow.mapSize.set(q.shadow, q.shadow)
         this.torch.shadow.map?.dispose()
         this.torch.shadow.map = null
+        light.uShine.value = q.shine
+        this.mate.visible = q.shine > 0
         this.post?.dispose()
         this.post = q.post ? new Post(this.renderer, this.scene, this.camera, q.post > 1) : null
+        this.dust.geometry.setDrawRange(0, q.dust)
+        this.shadowKey = ''
       }
       this.post?.size(w, h, ratio)
-      while (this.pool.length < q.lights) {
-        const l = new THREE.PointLight(0xffffff, 0, 9.5, 1.6)
-        this.pool.push(l)
-        this.scene.add(l)
-      }
-      while (this.pool.length > q.lights) this.scene.remove(this.pool.pop()!)
-      this.dust.geometry.setDrawRange(0, q.dust)
     }
+    const started = performance.now()
+    this.submitted = 0
+    this.perf.begin()
     if (state.screen !== 'game') {
       this.spawned = false
-      ambience({ rain: true, chase: 0 })
+      ambience({ rain: 1, tension: 0, chase: 0, inside: 0, hum: 0 })
       if (document.pointerLockElement) document.exitPointerLock()
       this.menu.update(dt, w / h)
       this.renderer.toneMappingExposure = 1.25
       this.present(this.menu.scene, this.menu.camera, 0.15)
-      return
+    } else this.play(dt, w / h)
+    this.perf.end(performance.now() - started - this.submitted, this.submitted)
+    if (this.bench) this.score(raw)
+    this.steady += dt
+    if (state.settings.stats && this.steady > 0.3) {
+      this.steady = 0
+      set({ stats: this.perf.stats() })
     }
-    this.play(dt, w / h)
+  }
+  private submitted = 0
+
+  startBench() {
+    this.skip()
+    this.adaptive = 1
+    this.bench = { t: -2.5, frames: [] }
+    set({ benching: true, bench: null })
+  }
+
+  private route(t: number) {
+    const stops = [[18.5, 28.5, 0], [18.5, 21, 0.6], [12, 21, 1.4], [12, 26.5, 1.57], [5, 26, 1.2], [12, 26, -0.4], [12, 10.4, 0], [18, 10.2, -0.5], [18.5, 5, 0.3], [25, 10.2, -1.57], [28.5, 5, -0.9], [25, 18, 2.6], [25, 21, 3.4], [28, 27, -1.2], [25, 21.2, 1.57], [18.5, 21.2, 3.14], [18.5, 27.5, 3.14]]
+    const k = Math.min(stops.length - 1.001, Math.max(0, t / 24 * (stops.length - 1))), i = Math.floor(k), f = k - i, e = f * f * (3 - 2 * f)
+    const a = stops[i], b = stops[i + 1]
+    return { x: (a[0] + (b[0] - a[0]) * f) * CELL, z: (a[1] + (b[1] - a[1]) * f) * CELL, yaw: lerpAngle(a[2], b[2], e) }
+  }
+
+  private score(ms: number) {
+    const b = this.bench!
+    b.t += ms / 1000
+    if (b.t > 0) b.frames.push(ms)
+    if (b.t < 24) return
+    this.bench = null
+    setTimeout(() => { leave(); set({ screen: 'settings' }) })
+    const list = b.frames.sort((p, q) => q - p), n = list.length, mean = list.reduce((p, q) => p + q, 0) / n
+    const tail = list.slice(0, Math.max(1, Math.ceil(n * 0.01)))
+    const s = this.perf.stats(), median = list[n >> 1]
+    set({
+      benching: false,
+      bench: { average: 1000 / mean, low: 1000 / (tail.reduce((p, q) => p + q, 0) / tail.length), frame: mean, gpu: s.gpu, calls: s.calls, triangles: s.triangles, width: s.width, height: s.height, device: s.device, quality: state.settings.quality, capped: list.filter(v => Math.abs(v - median) < 0.6).length > n * 0.9 }
+    })
   }
 
   private present(scene: THREE.Scene, camera: THREE.PerspectiveCamera, dread: number) {
-    if (this.post) this.post.render(scene, camera, performance.now() / 1000, dread, this.hurtGlow)
+    const t = performance.now()
+    if (this.post) this.post.render(scene, camera, t / 1000, dread, this.hurtGlow)
     else this.renderer.render(scene, camera)
+    this.submitted += performance.now() - t
   }
 
   private play(dt: number, aspect: number) {
@@ -619,7 +835,7 @@ export class Engine {
       this.lastStatus = me.status
       this.lastHide = me.hide
     }
-    const moved = this.intro < 0 && me.status === 'ok' && me.hide < 0 ? this.control(dt, me, s.snap.t) : this.control(0, me, 0)
+    const moved = this.intro < 0 && !this.bench && me.status === 'ok' && me.hide < 0 ? this.control(dt, me, s.snap.t) : this.control(0, me, 0)
     this.place(dt, me, s, moved)
     this.dress(dt, me, s)
     this.sinceHud += dt
@@ -655,9 +871,12 @@ export class Engine {
     if (this.intro === 0) play('lift')
     for (const g of this.ghosts) { g.end?.(); this.scene.remove(g.object) }
     this.ghosts = []
-    for (const p of this.people.values()) this.scene.remove(p.group)
+    for (const p of this.people.values()) {
+      this.scene.remove(p.person.group)
+      p.person.dispose()
+    }
     this.people.clear()
-    ambience({ rain: false })
+    ambience({ rain: 0 })
   }
 
   private control(dt: number, me: PlayerSnap, time: number) {
@@ -690,10 +909,14 @@ export class Engine {
     const c = Math.cos(this.yaw), n = Math.sin(this.yaw)
     const bx = this.pos.x, bz = this.pos.z
     const go = l > 0.05 && !held ? speed : 0
-    const grip = Math.min(1, dt * (go ? 9 : 12))
-    this.velocity.x += ((x * c + y * n) * go - this.velocity.x) * grip
-    this.velocity.z += ((y * c - x * n) * go - this.velocity.z) * grip
-    if (Math.hypot(this.velocity.x, this.velocity.z) > 0.03) slide(this.pos, this.velocity.x * dt, this.velocity.z * dt, 0.28, this.world!)
+    const grip = 1 - Math.exp(-TICK * (go ? 9 : 12))
+    this.remainder = Math.min(0.12, this.remainder + dt)
+    while (this.remainder >= TICK) {
+      this.remainder -= TICK
+      this.velocity.x += ((x * c + y * n) * go - this.velocity.x) * grip
+      this.velocity.z += ((y * c - x * n) * go - this.velocity.z) * grip
+      if (Math.hypot(this.velocity.x, this.velocity.z) > 0.03) slide(this.pos, this.velocity.x * TICK, this.velocity.z * TICK, 0.28, this.world!)
+    }
     const moved = Math.hypot(this.pos.x - bx, this.pos.z - bz)
     this.stride += moved
     if (this.stride > (run ? 1.7 : 1.25)) {
@@ -708,24 +931,68 @@ export class Engine {
     return moved / dt
   }
 
-  private cull(x: number, z: number) {
-    const w = this.world!, here = roomAt(x, z)
-    const shown = ROOM_NAMES.map((_, r) => {
-      if (r === here) return true
-      const cx = toWorld(ROOM_X[r % 3] + 4), cz = toWorld(ROOM_Y[(r / 3) | 0] + 3)
-      const d = Math.hypot(Math.max(0, Math.abs(cx - x) - 7.2), Math.max(0, Math.abs(cz - z) - 5.6))
-      if (d < 3) return true
-      return d < 24 && doors.some(o => o.room === r && this.doorSwing[o.id] > 0 && Math.hypot(toWorld(o.x) - x, toWorld(o.y) - z) < 34)
-    })
-    for (const o of this.rooms) o.visible = shown[o.userData.room]
-    this.tank.group.visible = shown[4]
-    const close = (o: { x: number; z: number }) => Math.hypot(o.x - x, o.z - z) < 26
-    this.doorParts.forEach(d => { d.pivot.visible = close(d.pivot.position) })
-    for (const o of this.items.values()) {
-      const r = roomAt(o.position.x, o.position.z)
-      o.visible = close(o.position) && (r < 0 || shown[r])
+  private survey(x: number, z: number) {
+    const seen = this.seenCells.fill(0)
+    for (const [ox, oz] of [[0, 0], [0.5, 0], [-0.5, 0], [0, 0.5], [0, -0.5]]) {
+      const sx = x + ox, sz = z + oz
+      if (grid[toCell(sz)]?.[toCell(sx)] === '#') continue
+      for (let k = 0; k < 160; k++) {
+        const a = (k / 160) * Math.PI * 2, dx = Math.cos(a) * 0.4, dz = Math.sin(a) * 0.4
+        for (let px = sx, pz = sz, i = 0; i < 110; i++, px += dx, pz += dz) {
+          const cx = toCell(px), cy = toCell(pz)
+          if (cx < 0 || cy < 0 || cx >= GW || cy >= GH) break
+          const c = cy * GW + cx
+          seen[c] = 1
+          if (grid[cy][cx] === '#') break
+          const door = doorAt.get(c)
+          if (door !== undefined && this.doorSwing[door] <= 0) break
+        }
+      }
     }
   }
+
+  private cull(x: number, z: number) {
+    const key = `${Math.round(x * 3)},${Math.round(z * 3)},${this.doorSwing.map(v => v > 0 ? 1 : 0).join('')}`
+    const fresh = key !== this.cullKey
+    if (fresh) {
+      this.cullKey = key
+      this.survey(x, z)
+      const seen = this.seenCells, here = roomAt(x, z)
+      const within = (x0: number, y0: number, x1: number, y1: number) => {
+        for (let y = Math.max(0, y0); y <= Math.min(GH - 1, y1); y++) for (let q = Math.max(0, x0); q <= Math.min(GW - 1, x1); q++) if (seen[y * GW + q]) return true
+        return false
+      }
+      this.shownRooms = ROOM_NAMES.map((_, r) => {
+        if (r === here) return true
+        const cx = toWorld(ROOM_X[r % 3] + 4), cz = toWorld(ROOM_Y[(r / 3) | 0] + 3)
+        if (Math.hypot(Math.max(0, Math.abs(cx - x) - 7.2), Math.max(0, Math.abs(cz - z) - 5.6)) < 3) return true
+        return within(ROOM_X[r % 3], ROOM_Y[(r / 3) | 0], ROOM_X[r % 3] + 8, ROOM_Y[(r / 3) | 0] + 6)
+      })
+      for (const o of this.level.rooms) {
+        const r = o.userData.room as number, q = o.geometry.boundingBox!
+        o.visible = r >= 0 ? this.shownRooms[r] : within(toCell(q.min.x - 0.1), toCell(q.min.z - 0.1), toCell(q.max.x + 0.1), toCell(q.max.z + 0.1))
+      }
+      this.tank.group.visible = this.shownRooms[4]
+      this.nearDoors = doors.map((_, i) => i).filter(i => {
+        const d = doors[i]
+        return seen[d.y * GW + d.x] || Math.hypot(toWorld(d.x) - x, toWorld(d.y) - z) < 3
+      })
+      this.hung = false
+    }
+    if (!this.hung) this.hangAll()
+    for (const o of this.items.values()) {
+      const r = roomAt(o.position.x, o.position.z)
+      o.visible = r < 0 ? this.seenCells[toCell(o.position.z) * GW + toCell(o.position.x)] > 0 : this.shownRooms[r]
+    }
+    for (const o of this.antiques) o.visible = this.shownRooms[roomAt(o.position.x, o.position.z)] && Math.hypot(o.position.x - x, o.position.z - z) < 11
+  }
+  private readonly antiques: THREE.Object3D[] = []
+  private readonly seenCells = new Uint8Array(GW * GH)
+  private shownRooms: boolean[] = []
+  private nearDoors: number[] = []
+  private cullKey = ''
+  private hung = false
+  private readonly doorTint: number[] = []
 
   private ground(x: number, z: number): Ground {
     if (z > 30 * CELL) return 'metal'
@@ -762,6 +1029,15 @@ export class Engine {
     } else if (state.watching) set({ watching: '' })
     this.eye += (eye - this.eye) * Math.min(1, dt * 9)
     const sway = state.settings.sway ? 1 : 0
+    if (this.bench) {
+      const r = this.route(this.bench.t)
+      Object.assign(this.pos, { x: r.x, z: r.z })
+      cam.position.set(r.x, 1.62, r.z)
+      cam.rotation.set(-0.02, r.yaw, 0, 'YXZ')
+      this.carry.position.copy(cam.position)
+      this.carry.quaternion.copy(cam.quaternion)
+      return
+    }
     if (this.intro >= 0) {
       this.intro += dt
       const t = this.intro
@@ -791,56 +1067,77 @@ export class Engine {
   }
 
   private dress(dt: number, me: PlayerSnap, s: NonNullable<ReturnType<Engine['sample']>>) {
-    const w = this.world!, cam = this.camera.position, t = s.snap.t, flicker = state.settings.flashes
+    const w = this.world!, cam = this.camera.position, t = s.snap.t, flicker = state.settings.flashes, clock = performance.now() / 1000
     this.dark = Math.max(0, this.dark - dt)
     this.sinceCull += dt
     if (this.sinceCull > 0.15) {
       this.sinceCull = 0
       this.cull(cam.x, cam.z)
     }
+    const m = s.snap.monster, chasing = m.mode === 'chasing', awake = m.mode !== 'dormant'
     const seen = new Set<string>()
+    let nearest: THREE.Vector3 | null = null, nearestAt = 9
     for (const p of s.snap.players) {
-      if (p.id === me.id || p.monster || p.status === 'dead' || p.status === 'out') continue
-      const at = s.at(p.id)!
+      if (p.monster || p.status === 'dead' || p.status === 'out') continue
+      const at = p.id === me.id ? { ...p, x: this.pos.x, z: this.pos.z } : s.at(p.id)!
+      const d = Math.hypot(at.x - s.mx, at.z - s.mz)
+      if (d < nearestAt && p.hide < 0) {
+        nearestAt = d
+        nearest = this.gaze.set(at.x, 1.5, at.z)
+      }
+      if (p.id === me.id) continue
       seen.add(p.id)
       let o = this.people.get(p.id)
       if (!o) {
-        o = { ...buildPerson(p.color, p.name, true), x: at.x, z: at.z, walked: 0 }
+        const person = new Person(p.color, p.name)
+        o = { person, reach: 0 }
+        const id = p.id
+        person.body.onStep = (x, z) => {
+          const now = snaps[snaps.length - 1]?.snap.players.find(q => q.id === id)
+          if (now && !now.crouch && now.status === 'ok') step({ x, z }, now.run, this.ground(x, z))
+        }
         this.people.set(p.id, o)
-        this.scene.add(o.group)
+        this.scene.add(person.group)
       }
-      const v = Math.hypot(at.x - o.x, at.z - o.z) / dt
-      o.walked += v * dt
-      if (o.walked > 1.4) {
-        o.walked = 0
-        if (!at.crouch) step(at, at.run, this.ground(at.x, at.z))
-      }
-      o.x = at.x
-      o.z = at.z
-      o.group.position.set(at.x, 0, at.z)
-      o.group.rotation.y = at.yaw
-      o.group.visible = p.hide < 0 && !(state.watching === p.name) && p.online
-      o.animate(dt, Math.min(6, v), at.crouch, p.status === 'down', p.light)
+      o.reach = Math.max(0, o.reach - dt * 1.6)
+      o.person.group.visible = p.hide < 0 && state.watching !== p.name && p.online
+      if (o.person.group.visible) o.person.update(dt, at.x, at.z, { ...rest, yaw: at.yaw, crouch: at.crouch, down: p.status === 'down', torch: true, pitch: at.pitch, reach: Math.min(1, o.reach * 2) }, p.light)
     }
+    let lead = 144, glow = 0
+    for (const p of s.snap.players) {
+      const o = this.people.get(p.id)
+      if (!o || !o.person.group.visible || !p.light || p.status !== 'ok') continue
+      const at = s.at(p.id)!, d = (at.x - this.pos.x) ** 2 + (at.z - this.pos.z) ** 2
+      if (d >= lead) continue
+      lead = d
+      glow = 34
+      const fx = -Math.sin(at.yaw), fz = -Math.cos(at.yaw), y = at.crouch ? 0.9 : 1.2
+      this.mate.position.set(at.x + fx * 0.62 - fz * -0.17, y, at.z + fz * 0.62 - fx * 0.17)
+      this.mate.target.position.set(at.x + fx * 6, y + Math.tan(at.pitch) * 6, at.z + fz * 6)
+    }
+    this.mate.intensity += (glow - this.mate.intensity) * (1 - Math.exp(-dt * 14))
     for (const [id, o] of this.people) if (!seen.has(id)) {
-      this.scene.remove(o.group)
+      this.scene.remove(o.person.group)
+      o.person.dispose()
       this.people.delete(id)
     }
-    const m = s.snap.monster, chasing = m.mode === 'chasing'
-    const mv = Math.hypot(s.mx - this.monsterAt.x, s.mz - this.monsterAt.z) / dt
-    this.monsterAt = { x: s.mx, z: s.mz, yaw: lerpAngle(this.monsterAt.yaw, s.myaw, Math.min(1, dt * 9)), speed: mv }
-    this.remnant.group.visible = !me.monster && m.mode !== 'dormant'
-    this.remnant.group.position.set(s.mx, 0, s.mz)
-    this.remnant.group.rotation.y = this.monsterAt.yaw
-    this.remnant.animate(dt, Math.min(6, mv), chasing || (m.mode === 'possessed' && mv > 3), m.mode === 'observing' || m.mode === 'listening')
+    this.monsterAt.x = s.mx
+    this.monsterAt.z = s.mz
+    this.remnant.group.visible = !me.monster && awake
+    if (this.remnant.group.visible) this.remnant.update(dt, s.mx, s.mz, {
+      ...rest, yaw: s.myaw, chase: chasing || (m.mode === 'possessed' && Math.hypot(s.mx - cam.x, s.mz - cam.z) < 6), watch: m.mode === 'observing', listen: m.mode === 'listening', search: m.mode === 'searching',
+      target: chasing || m.mode === 'observing' ? nearest : null
+    })
     const near = Math.hypot(s.mx - cam.x, s.mz - cam.z)
-    if (!me.monster && m.mode !== 'dormant') heartbeat(dt, near)
-    ambience({ chase: chasing && near < 18 ? 1 : 0, dread: m.mode === 'dormant' ? 0.2 : Math.max(0.15, 1 - near / 20) })
+    const threat = me.monster || !awake ? 0 : Math.max(0, 1 - near / 18)
+    if (!me.monster && me.status === 'ok') vitals(dt, 1 - this.stamina, threat, awake ? near : 99)
+    const inRoom = roomAt(cam.x, cam.z)
+    ambience({ chase: chasing && near < 18 ? 1 : 0, tension: Math.min(1, threat + (w.exit ? 0.35 : 0) + (me.hp < 50 ? 0.15 : 0)), inside: this.intro < 0 ? 1 : 0, corridor: inRoom < 0 ? 1 : inRoom === 4 || inRoom === 7 ? 0.5 : 0 })
     this.murmur -= dt
     if (this.murmur < 0 && this.intro < 0) {
-      this.murmur = 9 + Math.random() * 17
+      this.murmur = 9 - Math.log(1 - Math.random()) * 11
       const a = Math.random() * 6.3, r = 5 + Math.random() * 10
-      const sounds = ['drip', 'drip', 'groan', 'clang', 'wind', 'drip']
+      const sounds = ['groan', 'clang', 'wind', 'scrape', 'drip']
       play(sounds[Math.floor(Math.random() * sounds.length)], { x: cam.x + Math.cos(a) * r, z: cam.z + Math.sin(a) * r }, false)
     }
     for (const p of [...this.pings]) {
@@ -848,6 +1145,8 @@ export class Engine {
       p.sprite.material.opacity = Math.min(1, p.life)
       if (p.life <= 0) {
         this.scene.remove(p.sprite)
+        p.sprite.material.map?.dispose()
+        p.sprite.material.dispose()
         this.pings.splice(this.pings.indexOf(p), 1)
       }
     }
@@ -866,72 +1165,121 @@ export class Engine {
     this.face = Math.max(0, this.face - dt)
     this.head.group.visible = this.face > 0
     if (this.face > 0) {
-      this.head.animate(0.1, 0, false, true)
-      this.head.group.rotation.set(0.1, Math.PI, 0)
-      this.head.group.position.set((Math.random() - 0.5) * 0.03, -2.48, -0.5 - Math.min(0.3, this.face) * 0.5)
+      this.head.update(dt, 0, 0, { ...rest, watch: true })
+      this.head.group.rotation.set(0.32, Math.PI, 0)
+      this.head.group.position.set((Math.random() - 0.5) * 0.03, -2.12, -1.12 - Math.min(0.3, this.face) * 0.5)
     }
 
-    this.doorParts.forEach((d, i) => {
-      const target = w.open[i] ? 1 : 0
-      const was = this.doorSwing[i]
+    doors.forEach((_, i) => {
+      const target = w.open[i] ? 1 : 0, was = this.doorSwing[i]
+      if (was === target) return void this.slow.delete(i)
       this.doorSwing[i] = was + Math.sign(target - was) * Math.min(Math.abs(target - was), dt * (this.slow.has(i) ? 0.32 : 2.6))
-      if (this.doorSwing[i] === target) this.slow.delete(i)
-      const swing = this.doorSwing[i]
-      d.pivot.rotation.y = (doors[i].vertical ? Math.PI / 2 : 0) + swing * swing * (3 - 2 * swing) * 1.5
+      this.hung = false
+      this.shadowKey = ''
     })
     this.fixtures.handles.forEach((h, i) => {
       const down = w.twin || w.levers[i] > t
-      h.rotation.x += ((down ? Math.PI * 0.8 : 0) - h.rotation.x) * Math.min(1, dt * 8)
+      h.rotation.x += ((down ? Math.PI * 0.8 : 0) - h.rotation.x) * (1 - Math.exp(-dt * 8))
     })
-    this.tank.glow.intensity = w.purge ? 22 + Math.sin(t * 9) * (flicker ? 14 : 2) : w.power ? 5 + Math.sin(t * 0.9) * 1.5 : 0
-    this.tank.glow.color.setHex(w.purge ? 0xff4a30 : 0x58c79a)
 
-    const power = w.power && this.dark <= 0
-    const red = !w.power || w.exit
-    const spots = this.lamps
-      .map((l, i) => {
-        const on = this.dark > 0 || (l.room >= 0 && this.outages.has(l.room)) ? 0 : power && !(w.exit && i % 2)
-          ? (l.faulty && flicker ? (Math.sin(t * 3 + i * 7) + Math.sin(t * 13 + i) > -0.5 ? 1 : 0.12) : l.faulty ? 0.6 : 1)
-          : red && i % 3 === 0 ? 0.55 : 0
-        const crimson = !(power && !(w.exit && i % 2))
-        const c = (l.mesh.material as THREE.MeshBasicMaterial).color
-        c.setHex(crimson ? 0x7a1510 : 0xdfeee2).multiplyScalar(on ? 0.25 + on * 0.75 : 0.06)
-        return { l, on, crimson, d: (l.x - cam.x) ** 2 + (l.z - cam.z) ** 2 }
-      })
-      .filter(o => o.on > 0).sort((a, b) => a.d - b.d)
-    this.pool.forEach((p, i) => {
-      const o = spots[i]
-      if (!o) return void (p.intensity = 0)
-      p.position.set(o.l.x, WALL_H - 0.35, o.l.z)
-      p.color.setHex(o.crimson ? 0xff3322 : 0xd6ecd9)
-      p.intensity = (o.crimson ? 9 : 19) * o.on * Math.max(0, 1 - Math.sqrt(o.d) / 24)
+    const live = w.power && this.dark <= 0, half = w.exit ? 0.5 : 1
+    const target = this.goalPower.fill(0), weight = this.lampWeight.fill(0)
+    this.lamps.forEach((l, i) => {
+      const r = l.room < 0 ? 9 : l.room
+      const out = !live || this.outages.has(l.room) || (w.exit && i % 2 === 1)
+      const wave = l.faulty ? (flicker ? (Math.sin(clock * 3 + i * 7) + Math.sin(clock * 13.7 + i) > -0.55 ? 1 : 0.12) : 0.7) : 1
+      const on = out ? 0 : wave
+      weight[r]++
+      target[r] += on
+      this.tint.setRGB(0.95, 1, 0.9).multiplyScalar(on ? 0.4 + on * 2.2 : 0.045)
+      this.tubes.setColorAt(i * 2, this.tint)
+      this.tubes.setColorAt(i * 2 + 1, this.tint)
     })
-    const lit = s.snap.players.find(p => p.id === me.id)!.light && me.status === 'ok' && !me.monster && me.hide < 0
-    const low = me.battery < 18 && flicker ? (Math.sin(t * 17) + Math.sin(t * 7.3) > -0.6 ? 1 : 0.2) : 1
-    const spooked = near < 7 && flicker && !me.monster && m.mode !== 'dormant' ? (Math.sin(t * 31) > -0.75 ? 1 : 0.25) : 1
-    const beam = this.dark > 0 || this.intro >= 0 ? 0 : lit ? 58 * low * spooked : state.watching ? 38 : 0
-    this.torch.intensity += (beam - this.torch.intensity) * Math.min(1, dt * 28)
-    this.carry.visible = this.intro < 0 && !me.monster && me.status === 'ok' && me.hide < 0 || !!state.watching
-    this.hand.visible = !state.watching
-    const glare = (beam > 5 ? 0.55 : 0) + (spots[0] && !spots[0].crimson ? Math.max(0, 0.5 - Math.sqrt(spots[0].d) / 20) : 0)
-    const wanted = me.monster ? 1.5 : 1.85 - glare
-    this.exposure += (wanted - this.exposure) * Math.min(1, dt * (wanted < this.exposure ? 2.2 : 0.7))
+    this.tubes.instanceColor!.needsUpdate = true
+    const alarm = this.dark > 0 ? 0 : !w.power ? 1 : w.exit ? (flicker ? 0.55 + 0.45 * Math.sin(clock * 4.2) : 0.8) : 0
+    this.beacons.forEach((_, i) => this.globes.setColorAt(i, this.tint.setRGB(1, 0.09, 0.05).multiplyScalar(0.06 + alarm * 2.4)))
+    this.globes.instanceColor!.needsUpdate = true
+    for (let r = 0; r < 10; r++) {
+      const goal = weight[r] ? (target[r] / weight[r]) * (half === 0.5 ? 1 : 1) : 0
+      this.power[r] += (goal - this.power[r]) * (1 - Math.exp(-dt * (goal < this.power[r] ? 26 : 16)))
+      this.power[10 + r] += (alarm - this.power[10 + r]) * (1 - Math.exp(-dt * 14))
+    }
+    light.uRooms.value.set(this.power)
+    const eye = me.monster ? 1.35 : 1
+    light.uWhite.value.setRGB(1, 1, 1).multiplyScalar(36 * eye)
+    light.uRed.value.setRGB(1, 0.13, 0.08).multiplyScalar(24 * eye)
+    const close = this.lamps.map((l, i) => ({ l, i, d: (l.x - cam.x) ** 2 + (l.z - cam.z) ** 2 })).sort((a, b) => a.d - b.d)
+    light.uLamps.value.forEach((v, i) => v.set(close[i].l.x, close[i].l.y, close[i].l.z, 0.5))
+
     if (this.intro >= 0) {
       const sweep = (this.intro * 0.95) % 1
-      this.pool[0].position.set(toWorld(18), WALL_H * (1.1 - sweep * 1.3), toWorld(31) - 0.5)
-      this.pool[0].color.setHex(0xffc98a)
-      this.pool[0].intensity = flicker ? Math.sin(sweep * Math.PI) ** 2 * 9 : 4
-      this.pool[1].position.set(toWorld(18), WALL_H - 0.3, toWorld(32))
-      this.pool[1].color.setHex(0xd6ecd9)
-      this.pool[1].intensity = this.intro > INTRO - 0.7 ? 0 : 2.4
+      this.accent.position.set(toWorld(18), WALL_H * (1.1 - sweep * 1.3), toWorld(31) - 0.5)
+      this.accent.color.setHex(0xffc98a)
+      this.accent.intensity = flicker ? Math.sin(sweep * Math.PI) ** 2 * 9 : 4
+      light.uRooms.value[9] = this.intro > INTRO - 0.7 ? 0 : 0.55
+      light.uRooms.value[19] = 0
+    } else {
+      this.accent.position.set(this.tank.x, 1.7, this.tank.z)
+      this.accent.color.setHex(w.purge ? 0xff4a30 : 0x58c79a)
+      this.accent.intensity = !this.tank.group.visible ? 0 : w.purge ? 20 + Math.sin(clock * 9) * (flicker ? 12 : 2) : live ? 7 + Math.sin(clock * 0.9) * 1.5 : 0
     }
-    ambience({ hum: spots[0] && !spots[0].crimson ? Math.max(0, 1 - Math.sqrt(spots[0].d) / 9) : 0 })
-    this.ambient.intensity = me.monster ? 2.4 : this.dark > 0 ? 0.1 : 0.8 + (w.power ? 0.35 : 0)
-    this.scene.environmentIntensity = this.dark > 0 ? 0.01 : w.power ? 0.16 : 0.07
+    const lantern: boolean = !!this.bench || (me.light && me.status === 'ok' && !me.monster && me.hide < 0)
+    const low = me.battery < 18 && flicker ? (Math.sin(clock * 17) + Math.sin(clock * 7.3) > -0.6 ? 1 : 0.2) : 1
+    const spooked = near < 7 && flicker && !me.monster && awake ? (Math.sin(clock * 31) > -0.75 ? 1 : 0.25) : 1
+    this.camera.getWorldDirection(this.gaze)
+    let hit = 9
+    for (let d = 0.6; d < 9; d += 0.3) {
+      const x = cam.x + this.gaze.x * d, z = cam.z + this.gaze.z * d, y = cam.y + this.gaze.y * d
+      if (y < 0 || y > WALL_H || solidAt(toCell(x), toCell(z), w)) { hit = d; break }
+    }
+    const inView = (x: number, z: number) => {
+      const dx = x - cam.x, dz = z - cam.z, d = Math.hypot(dx, dz)
+      if (d < hit && dx * this.gaze.x + dz * this.gaze.z > d * 0.93) hit = d
+    }
+    if (this.remnant.group.visible) inView(this.monsterAt.x, this.monsterAt.z)
+    for (const o of this.people.values()) if (o.person.group.visible) inView(o.person.group.position.x, o.person.group.position.z)
+    const iris = THREE.MathUtils.clamp(0.16 + hit / 6.5, 0.24, 1)
+    this.iris += (iris - this.iris) * (1 - Math.exp(-dt * 5))
+    const beam = this.dark > 0 || this.intro >= 0 ? 0 : lantern ? 46 * low * spooked * this.iris : state.watching ? 38 : 0
+    this.torch.intensity += (beam - this.torch.intensity) * (1 - Math.exp(-dt * 28))
+    this.torch.visible = this.torch.intensity > 0.05
+    this.carry.visible = !!this.bench || (this.intro < 0 && !me.monster && me.status === 'ok' && me.hide < 0) || !!state.watching
+    this.hand.visible = !state.watching
+    light.uBounce.value.setRGB(1, 0.9, 0.72).multiplyScalar(this.torch.intensity / 46 / this.iris * 1.5)
+    this.gesture = Math.min(1, this.gesture + dt * 2.3)
+    this.palm.visible = this.gesture < 1 && this.hand.visible
+    if (this.palm.visible) {
+      const g = Math.sin(this.gesture ** 0.75 * Math.PI)
+      this.palm.position.set(-0.34 + g * 0.27, -0.42 + g * 0.3, -0.3 - g * 0.2)
+      this.palm.rotation.set(0.5 - g * 0.25, -0.35 + g * 0.2, 0.5 - g * 0.3)
+    }
+    this.shade(m, me)
+    const lamp = this.power[inRoom < 0 ? 9 : inRoom]
+    const wanted = me.monster ? 1.5 : 1.7 - (beam > 5 ? 0.4 : 0) - lamp * 0.42
+    this.exposure += (wanted - this.exposure) * (1 - Math.exp(-dt * (wanted < this.exposure ? 2.2 : 0.7)))
+    ambience({ hum: lamp })
+    this.ambient.intensity = me.monster ? 1.6 : this.dark > 0 ? 0.06 : 0.42
     this.ambient.color.setHex(me.monster ? 0xb05a50 : 0x7f9490)
-    ;(this.scene.fog as THREE.FogExp2).density = me.monster ? 0.034 : 0.042
-    this.dust.position.set(cam.x - 4.5 - ((cam.x + t * 0.05) % 1), cam.y - 4.5, cam.z - 4.5 - (cam.z % 1))
+    this.scene.environmentIntensity = this.dark > 0 ? 0.01 : 0.03 + lamp * 0.13
+    ;(this.scene.fog as THREE.FogExp2).density = me.monster ? 0.024 : 0.028
+    this.dust.position.set(cam.x - 4.5 - ((cam.x + clock * 0.05) % 1), cam.y - 4.5, cam.z - 4.5 - (cam.z % 1))
     this.dust.visible = this.torch.intensity > 5
+  }
+  private readonly gaze = new THREE.Vector3()
+  private readonly tint = new THREE.Color()
+  private readonly goalPower = new Float32Array(10)
+  private readonly lampWeight = new Float32Array(10)
+
+  private shade(m: Snap['monster'], me: PlayerSnap) {
+    if (!this.renderer.shadowMap.enabled || !this.torch.visible) return
+    const q = this.carry.quaternion, p = this.carry.position, r = (v: number) => Math.round(v * 400)
+    const moving = this.ghosts.length > 0 || (!me.monster && m.mode !== 'dormant' && Math.hypot(m.x - p.x, m.z - p.z) < 16)
+      || [...this.people.values()].some(o => Math.hypot(o.person.group.position.x - p.x, o.person.group.position.z - p.z) < 14)
+    const key = `${r(q.x)},${r(q.y)},${r(q.z)},${r(p.x)},${r(p.y)},${r(p.z)}`
+    if (!moving && key === this.shadowKey) return
+    if (state.settings.quality === 'medium' && ++this.shadowSkip % 2 && this.shadowKey) return
+    this.shadowKey = key
+    this.renderer.shadowMap.needsUpdate = true
   }
 
   private candidates(me: PlayerSnap, snap: Snap): Candidate[] {
@@ -970,10 +1318,13 @@ export class Engine {
       for (const o of this.candidates(me, snap)) {
         const flat = Math.hypot(o.x - this.pos.x, o.z - this.pos.z)
         if (flat > 2.35) continue
+        const back = Math.max(0, 1 - 0.95 / (flat || 1))
+        if (flat > 1 && !sight(this.pos.x, this.pos.z, this.pos.x + (o.x - this.pos.x) * back, this.pos.z + (o.z - this.pos.z) * back, this.world!)) continue
         const dx = o.x - c.x, dy = o.y - c.y, dz = o.z - c.z, d = Math.hypot(dx, dy, dz)
         const facing = (dx * dir.x + dy * dir.y + dz * dir.z) / d
         const priority = o.kind === 'item' ? 0.22 : o.kind === 'revive' ? 0.5 : o.kind === 'door' || o.kind === 'hide' ? 0 : 0.14
-        const score = facing + priority - flat * 0.09
+        const kept = state.prompt?.kind === o.kind && state.prompt.id === o.id ? 0.06 : 0
+        const score = facing + priority + kept - flat * 0.09
         if ((facing > 0.5 || (flat < 1.1 && facing > 0)) && score > best) {
           best = score
           prompt = { label: o.label, kind: o.kind, id: o.id, hold: o.hold }
@@ -991,10 +1342,10 @@ export class Engine {
       if (loud) heard = Math.round((((this.yaw - loud.a) * 180) / Math.PI) / 5) * 5
     }
     const room = roomAt(this.pos.x, this.pos.z)
-    set({ fps: Math.round(1000 / this.pace), me, team: snap.players, prompt, heard, stamina: Math.round(this.stamina * 50) / 50, time: Math.floor(snap.t), place: room >= 0 ? ROOM_NAMES[room] : this.pos.z > 30 * CELL ? 'Lift' : 'Corridor' })
+    set({ me, team: snap.players, prompt, heard, stamina: Math.round(this.stamina * 50) / 50, time: Math.floor(snap.t), place: room >= 0 ? ROOM_NAMES[room] : this.pos.z > 30 * CELL ? 'Lift' : 'Corridor' })
   }
 
-  get debug() { return { pos: this.pos, view: (yaw: number, pitch: number) => { this.yaw = yaw; this.pitch = pitch }, info: this.renderer.info.render } }
+  get debug() { return { stats: () => this.perf.stats(), pos: this.pos, view: (yaw: number, pitch: number) => { this.yaw = yaw; this.pitch = pitch }, info: this.renderer.info.render } }
 }
 
 export const planSize = { w: GW, h: GH }

@@ -1,49 +1,95 @@
 import * as THREE from 'three'
+import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js'
+import { Mode, light, lit } from './lighting'
 
-export type Surface = 'metal' | 'wood' | 'cloth' | 'skin'
+const KINDS = ['wall', 'floor', 'ceiling', 'metal', 'wood', 'cloth'] as const
+type Pbr = (typeof KINDS)[number]
+type Set3 = { map: THREE.Texture; normalMap: THREE.Texture; orm: THREE.Texture }
+
 export interface Materials {
-  wall: THREE.MeshStandardMaterial; floor: THREE.MeshStandardMaterial; ceiling: THREE.MeshStandardMaterial
-  metal: THREE.MeshStandardMaterial; wood: THREE.MeshStandardMaterial; cloth: THREE.MeshStandardMaterial; skin: THREE.MeshStandardMaterial
-  plain: THREE.MeshStandardMaterial; gloss: THREE.MeshStandardMaterial; decal: THREE.MeshStandardMaterial; shade: THREE.MeshBasicMaterial
+  level: Record<Pbr | 'plain' | 'gloss' | 'decal', THREE.MeshStandardMaterial>
+  props: Record<'metal' | 'wood' | 'cloth' | 'plain' | 'gloss' | 'wall' | 'floor' | 'ceiling' | 'decal' | 'shade', THREE.MeshStandardMaterial>
+  held: THREE.MeshStandardMaterial
+  sets: Record<Pbr, Set3>
+  skin: THREE.Texture
   torch: THREE.Texture
+  compressed: boolean
 }
 
-const SETS = ['wall', 'floor', 'ceiling', 'metal', 'wood', 'cloth', 'skin'] as const
+export const base = (path: string) => new URL(path, document.baseURI).href
 
-export async function loadMaterials(progress: (done: number) => void): Promise<Materials> {
-  const base = new URL('tex/', document.baseURI).href
-  let done = 0
-  const total = SETS.length * 3 + 2
-  const load = async (file: string, color: boolean, repeat = true) => {
-    const fetchOnce = async () => {
-      const r = await fetch(base + file)
-      if (!r.ok) throw new Error(`${file}: ${r.status}`)
-      return createImageBitmap(await r.blob(), { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
+export async function fetchBytes(path: string): Promise<Blob> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const r = await fetch(base(path))
+      if (!r.ok) throw new Error(`${path}: ${r.status}`)
+      return await r.blob()
+    } catch (error) {
+      if (attempt >= 2) throw error
+      await new Promise(done => setTimeout(done, 700 * (attempt + 1)))
     }
-    const image = await fetchOnce().catch(() => new Promise(r => setTimeout(r, 900)).then(fetchOnce))
-    const t = new THREE.Texture(image as unknown as HTMLImageElement)
-    t.flipY = false
-    t.colorSpace = color ? THREE.SRGBColorSpace : THREE.NoColorSpace
-    if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping
+  }
+}
+
+export async function loadImage(path: string, color: boolean, repeat = true) {
+  const image = await createImageBitmap(await fetchBytes(path), { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
+  const t = new THREE.Texture(image as unknown as HTMLImageElement)
+  t.flipY = false
+  t.colorSpace = color ? THREE.SRGBColorSpace : THREE.NoColorSpace
+  if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping
+  t.needsUpdate = true
+  return t
+}
+
+export async function loadMaterials(renderer: THREE.WebGLRenderer, step: () => void): Promise<Materials> {
+  let ktx: KTX2Loader | null = null
+  const gl = renderer.getContext(), info = gl.getExtension('WEBGL_debug_renderer_info')
+  const software = /llvmpipe|swiftshader|software|basic render/i.test(String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)))
+  try {
+    if (software) throw new Error('software rendering')
+    ktx = new KTX2Loader().setTranscoderPath(base('basis/')).detectSupport(renderer)
+    await ktx.loadAsync(base('gpu/cloth-orm.ktx2'))
+  } catch {
+    ktx?.dispose()
+    ktx = null
+  }
+  const load = async (name: string, color: boolean, repeat = true) => {
+    let t: THREE.Texture
+    try {
+      if (!ktx) throw new Error('uncompressed')
+      t = await ktx.loadAsync(base(`gpu/${name}.ktx2`))
+      t.colorSpace = color ? THREE.SRGBColorSpace : THREE.NoColorSpace
+    } catch {
+      t = await loadImage(`tex/${name}.webp`, color)
+    }
+    t.wrapS = t.wrapT = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping
     t.anisotropy = 8
     t.needsUpdate = true
-    progress(++done / total)
+    step()
     return t
   }
-  const made = await Promise.all(SETS.map(async name => {
-    const [map, normalMap, orm] = await Promise.all([load(`${name}-color.webp`, true), load(`${name}-normal.webp`, false), load(`${name}-orm.webp`, false)])
-    return new THREE.MeshStandardMaterial({ map, normalMap, roughnessMap: orm, metalnessMap: orm, roughness: 1, metalness: 1, vertexColors: name !== 'skin' })
+  const loaded = await Promise.all(KINDS.map(async k => {
+    const [map, normalMap, orm] = await Promise.all([load(`${k}-color`, true), load(`${k}-normal`, false), load(`${k}-orm`, false)])
+    return [k, { map, normalMap, orm }] as const
   }))
-  const [wall, floor, ceiling, metal, wood, cloth, skin] = made
-  wall.normalScale.set(1.1, 1.1)
-  skin.color.set(0x8d857c)
-  const atlas = await load('decals.webp', true, false)
-  const torch = await load('torch.webp', true, false)
-  return {
-    wall, floor, ceiling, metal, wood, cloth, skin, torch,
-    plain: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 }),
-    gloss: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.16, metalness: 0.1 }),
-    decal: new THREE.MeshStandardMaterial({ map: atlas, transparent: true, roughness: 0.82, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, vertexColors: true }),
-    shade: new THREE.MeshBasicMaterial({ map: atlas, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1, toneMapped: false })
-  }
+  const sets = Object.fromEntries(loaded) as Record<Pbr, Set3>
+  const [skin, atlas, torch] = await Promise.all([load('skin-color', true), load('decals', true, false), loadImage('tex/torch.webp', true, false)])
+  step()
+  ktx?.dispose()
+  light.uMacro.value = sets.floor.orm
+
+  const pbr = (k: Pbr, mode: Mode) => lit(new THREE.MeshStandardMaterial({
+    map: sets[k].map, normalMap: sets[k].normalMap, roughnessMap: sets[k].orm, metalnessMap: sets[k].orm, roughness: 1, metalness: 1, vertexColors: true
+  }), mode)
+  const simple = (mode: Mode) => ({
+    plain: lit(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, normalMap: sets.metal.normalMap, normalScale: new THREE.Vector2(0.35, 0.35) }), mode),
+    gloss: lit(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.14, metalness: 0.05 }), mode),
+    decal: lit(new THREE.MeshStandardMaterial({ map: atlas, transparent: true, roughness: 0.8, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, vertexColors: true }), mode)
+  })
+  const level = { ...Object.fromEntries(KINDS.map(k => [k, pbr(k, k === 'wall' || k === 'floor' || k === 'ceiling' ? 'surface' : 'vertex')])), ...simple('vertex') } as Materials['level']
+  level.wall.normalScale.set(1.15, 1.15)
+  for (const m of Object.values(level)) m.color.setScalar(1.5)
+  const probe = simple('probe')
+  const props = { metal: pbr('metal', 'probe'), wood: pbr('wood', 'probe'), cloth: pbr('cloth', 'probe'), wall: level.wall, floor: level.floor, ceiling: level.ceiling, shade: probe.plain, ...probe } as Materials['props']
+  return { level, props, held: pbr('metal', 'held'), sets, skin, torch, compressed: !!ktx }
 }

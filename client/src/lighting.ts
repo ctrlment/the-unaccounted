@@ -1,0 +1,210 @@
+import * as THREE from 'three'
+
+export type Mode = 'surface' | 'vertex' | 'probe' | 'body' | 'held' | 'glove'
+
+export const light = {
+  uWhite: { value: new THREE.Color(0, 0, 0) },
+  uRed: { value: new THREE.Color(0, 0, 0) },
+  uRooms: { value: new Float32Array(20) },
+  uLight: { value: null as THREE.Texture | null },
+  uProbe: { value: null as THREE.Texture | null },
+  uGrid: { value: new THREE.Vector2(1, 1) },
+  uLamps: { value: [0, 1, 2].map(() => new THREE.Vector4()) },
+  uMacro: { value: null as THREE.Texture | null },
+  uShine: { value: 1 },
+  uTint: { value: [[1, 0.86, 0.66], [0.9, 1, 0.96], [0.86, 1, 0.9], [0.8, 0.98, 1], [0.72, 1, 0.9], [1, 0.83, 0.62], [1, 0.9, 0.62], [0.98, 1, 0.86], [0.78, 0.95, 1], [0.94, 1, 0.84]].map(([r, g, b]) => new THREE.Vector3(r, g, b)) },
+  uBounce: { value: new THREE.Color(0, 0, 0) }
+}
+
+const vertexHead = `
+#ifdef BAKED
+attribute vec4 bake;
+attribute float room;
+varying vec3 vBake;
+#endif
+#ifdef SURFACE
+attribute vec2 lm;
+varying vec2 vLm;
+#endif
+#ifdef BODY
+attribute vec4 mask;
+varying vec3 vBind;
+varying vec3 vBindN;
+varying vec4 vMask;
+#endif
+flat out float vRoom;
+varying vec3 vWorld;
+`
+const vertexTail = `
+vec4 worldAt = vec4(transformed, 1.);
+#ifdef USE_INSTANCING
+worldAt = instanceMatrix * worldAt;
+#endif
+vWorld = (modelMatrix * worldAt).xyz;
+vRoom = 9.;
+#ifdef BAKED
+vRoom = room;
+#ifdef SURFACE
+vLm = lm;
+#else
+vBake = bake.xyz;
+#endif
+#endif
+#ifdef BODY
+vBind = position;
+vBindN = normal;
+vMask = mask;
+#endif
+`
+const fragmentHead = `
+uniform vec3 uWhite, uRed, uBounce;
+uniform float uRooms[20];
+uniform vec3 uTint[10];
+uniform sampler2D uLight, uProbe, uMacro;
+uniform vec2 uGrid;
+uniform vec4 uLamps[3];
+uniform float uShine;
+flat in float vRoom;
+varying vec3 vWorld;
+#ifdef BAKED
+varying vec3 vBake;
+#endif
+#ifdef SURFACE
+varying vec2 vLm;
+#endif
+#ifdef BODY
+uniform sampler2D uSkin;
+uniform vec3 uSuit;
+uniform float uGrain, uKind;
+varying vec3 vBind;
+varying vec3 vBindN;
+varying vec4 vMask;
+float relief;
+#endif
+vec3 baked;
+float bakedRoom;
+`
+const begin = `
+{
+#if defined(SURFACE)
+  baked = texture2D(uLight, vLm).rgb;
+  bakedRoom = vRoom;
+#elif defined(BAKED)
+  baked = vBake;
+  bakedRoom = vRoom;
+#else
+  vec2 g = vWorld.xz / uGrid;
+  baked = texture2D(uProbe, g).rgb;
+  bakedRoom = floor(texelFetch(uProbe, ivec2(clamp(g, 0., .9999) * vec2(textureSize(uProbe, 0))), 0).a * 255. + .5);
+  baked.b = 1.;
+#endif
+  baked.rg *= baked.rg;
+#ifdef BODY
+  baked.b = vMask.b;
+#endif
+}
+#ifdef BAKED
+{
+  float dirt = 1. - smoothstep(.12, .62, baked.b);
+  float patchy = texture2D(uMacro, vWorld.xz * .071 + vWorld.y * .093).g;
+  diffuseColor.rgb *= mix(vec3(1.), vec3(.4, .34, .25), dirt * .75);
+  diffuseColor.rgb *= .82 + patchy * .42;
+}
+#endif
+`
+const irradiate = `
+{
+  int k = int(bakedRoom + .5);
+  float white = baked.r * uRooms[k], red = baked.g * uRooms[10 + k];
+  vec3 worldN = inverseTransformDirection(normal, viewMatrix);
+#ifdef BAKED
+  irradiance *= baked.b;
+#else
+  float from = .62 + .5 * worldN.y;
+  white *= from;
+  red *= from;
+  irradiance *= mix(.35, 1., baked.b);
+  white *= mix(.3, 1., baked.b);
+#endif
+  vec3 lampLight = uWhite * uTint[min(k, 9)];
+#if defined(BAKED) && defined(USE_NORMALMAP)
+  if (uShine > 0. && white > .002) {
+    vec3 sum = vec3(0.);
+    for (int i = 0; i < 3; i++) {
+      vec3 to = (viewMatrix * vec4(uLamps[i].xyz, 1.)).xyz - geometryPosition;
+      sum += to / pow(max(dot(to, to), .3), 1.6);
+    }
+    sum = normalize(sum + nonPerturbedNormal * 1e-4);
+    float face = dot(nonPerturbedNormal, sum), bump = dot(normal, sum);
+    white *= clamp((bump + .42) / (max(face, 0.) + .42), .3, 2.1);
+  }
+#endif
+  irradiance += lampLight * white + uRed * red;
+#ifdef RE_IndirectSpecular
+  radiance *= baked.b;
+  float cover = min(1., white * 9.) * uShine;
+  if (cover > .02 && material.roughness < .8) for (int i = 0; i < 3; i++) {
+    vec3 to = (viewMatrix * vec4(uLamps[i].xyz, 1.)).xyz - geometryPosition;
+    float d2 = dot(to, to);
+    vec3 l = to / sqrt(d2);
+    float c = saturate(dot(geometryNormal, l));
+    reflectedLight.directSpecular += lampLight * uLamps[i].w * cover * c / max(d2, .4) * BRDF_GGX(l, geometryViewDir, geometryNormal, material);
+  }
+#endif
+#ifdef HELD
+  reflectedLight.directDiffuse = vec3(0.);
+  reflectedLight.directSpecular *= 0.;
+  vec3 toFront = normalize(vec3(-.35, .3, -1.));
+  irradiance += uBounce * (.16 + pow(saturate(dot(normal, toFront) * .6 + .4), 2.));
+  reflectedLight.directSpecular += uBounce * .35 * saturate(dot(normal, toFront)) * BRDF_GGX(toFront, geometryViewDir, geometryNormal, material);
+#endif
+  reflectedLight.directDiffuse *= mix(.55, 1., baked.b);
+}
+`
+const bodyColor = `
+{
+  vec3 w = pow(abs(normalize(vBindN)), vec3(5.));
+  w /= w.x + w.y + w.z;
+  vec3 q = vBind * uGrain;
+  vec3 s = texture2D(uSkin, q.zy).rgb * w.x + texture2D(uSkin, q.xz).rgb * w.y + texture2D(uSkin, q.xy).rgb * w.z;
+  relief = dot(s, vec3(.333));
+  if (uKind < .5) {
+    diffuseColor.rgb = s * uSuit;
+    diffuseColor.rgb = mix(diffuseColor.rgb, s * vec3(.16, .12, .12), vMask.g * .78);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.012, .006, .006), smoothstep(.35, .7, vMask.r));
+    diffuseColor.rgb *= mix(vec3(.3, .2, .19), vec3(1.), smoothstep(.1, .8, vMask.b));
+  } else {
+    float m = vMask.r * 4.;
+    vec3 c = vMask.a > .5 ? uSuit * (.5 + s * .4) : m < .5 ? mix(uSuit, vec3(.07, .068, .055), .82) * (.45 + s * .9) : m < 1.5 ? vec3(.055, .046, .033) * (.45 + s) : m < 2.5 ? vec3(.026, .027, .026) : m < 3.5 ? vec3(.24, .145, .105) * (.75 + s * .35) : vec3(.4, .39, .36);
+    diffuseColor.rgb = mix(c, c * vec3(.42, .35, .26), vMask.g * .8) * mix(.35, 1., smoothstep(.1, .8, vMask.b));
+  }
+}
+`
+const bodyNormal = `
+{
+  vec3 sx = dFdx(-vViewPosition), sy = dFdy(-vViewPosition);
+  float m = uKind < .5 ? .011 : vMask.a > .5 ? .0008 : vMask.r * 4. < 1.5 ? .0035 : .0008;
+  vec2 dh = vec2(dFdx(relief), dFdy(relief)) * m;
+  vec3 r1 = cross(sy, normal), r2 = cross(normal, sx);
+  float det = dot(sx, r1);
+  normal = normalize(abs(det) * normal - sign(det) * (dh.x * r1 + dh.y * r2));
+  roughnessFactor = uKind < .5 ? mix(.36, .62, relief) + smoothstep(.35, .7, vMask.r) * .3 : vMask.r * 4. > 1.5 && vMask.r * 4. < 2.5 ? .42 : vMask.r * 4. > 2.5 && vMask.r < .95 ? .6 : vMask.r > .95 ? .12 : vMask.a > .5 ? .38 : .88;
+}
+`
+
+export function lit<T extends THREE.MeshStandardMaterial>(material: T, mode: Mode, extra: Record<string, { value: unknown }> = {}): T {
+  material.onBeforeCompile = shader => {
+    Object.assign(shader.uniforms, light, extra)
+    const defines = `${mode === 'surface' || mode === 'vertex' ? '#define BAKED\n' : ''}${mode === 'surface' ? '#define SURFACE\n' : ''}${mode === 'body' || mode === 'glove' ? '#define BODY\n' : ''}${mode === 'held' || mode === 'glove' ? '#define HELD\n' : ''}`
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${defines}${vertexHead}`)
+      .replace('#include <project_vertex>', `#include <project_vertex>\n${vertexTail}`)
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${defines}${fragmentHead}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>\n${mode === 'body' || mode === 'glove' ? bodyColor : ''}${begin}`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${mode === 'body' || mode === 'glove' ? bodyNormal : ''}`)
+      .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>\n${irradiate}`)
+  }
+  material.customProgramCacheKey = () => mode
+  return material
+}

@@ -60,7 +60,7 @@ export class Bot {
     const nearest = (kind: ItemKind) => w.items.filter(i => i.kind === kind && this.reach(i, w))
       .sort((a, b) => Math.hypot(a.x - this.x, a.z - this.z) - Math.hypot(b.x - this.x, b.z - this.z))[0]
     const take = (i?: { id: number; x: number; z: number }) => i && { x: i.x, z: i.z, act: { kind: 'item', id: i.id } }
-    if (this.helper && !w.power) return null
+    if (this.helper && !w.power && !me.inv.includes('fuse')) return null
     const kit = !me.inv.includes('medkit') && me.inv.length < 3 ? nearest('medkit') : undefined
     if (kit && Math.hypot(kit.x - this.x, kit.z - this.z) < 9) return take(kit)!
     if (!w.power) {

@@ -8,14 +8,18 @@
 | `server/index.ts` | HTTP, Socket.IO, room codes, rate limits |
 | `client/src/engine.ts` | 3D view, input, interpolation, scares |
 | `client/src/materials.ts`, `builder.ts`, `facility.ts`, `models.ts` | Materials, geometry, rooms, characters |
+| `client/src/level.ts`, `lighting.ts` | Loads the prepared level and applies baked light |
+| `client/src/rig.ts` | Skeletons, walking, reaching, breathing |
+| `client/src/audio.ts` | Recorded and synthesised sound in 3D |
+| `client/src/perf.ts` | Live measurements |
 | `client/src/post.ts` | Color grading and ambient occlusion |
-| `tools/make_textures.py` | Creates the material files |
+| `tools/` | Creates materials, characters, packed sounds and the baked level |
 | `client/src/App.tsx` | Menus, HUD, puzzle panels |
-| `tests/` | Rules, live server and browser tests |
+| `tests/` | See `docs/testing.md` |
 
 ## Who decides what
 
-The server runs each match at 20 ticks a second and sends positions 15 times a second. It decides puzzles, items, damage, doors, revival and endings.
+The server runs each match in fixed steps, 20 a second, and sends positions 15 times a second. It decides puzzles, items, damage, doors, revival and endings.
 
 Movement is predicted in the browser. The server checks speed and walls on every update and sends the player back when a move is not possible. Other players are drawn about 110 ms in the past, blended between updates.
 
@@ -32,3 +36,13 @@ It reacts only to what it sees (range, facing, walls, closed doors, flashlight, 
 ## Solvable every time
 
 Fuses and the first page are never placed in rooms that start locked. The tests check 300 seeds for this and play 12 seeds from start to finish.
+
+## Changing the building
+
+The level is prepared ahead of time. After editing `shared/map.ts`, `facility.ts` or `builder.ts`, run `npm run assets:level` (about four and a half minutes on two cores, needs `gcc`). Without it the picture will not match the walls.
+
+| Edited | Run |
+| --- | --- |
+| Building or furniture | `npm run assets:level` |
+| Characters or gloves | `npm run assets:characters` (Python with numpy, scikit-image, fast-simplification) |
+| Images in `client/public/tex/` | `npm run assets:textures` (needs `toktx` from KTX-Software) |

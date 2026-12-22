@@ -16,7 +16,7 @@ const PUBLIC = resolve(fileURLToPath(new URL('.', import.meta.url)), process.env
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
-  '.json': 'application/json', '.png': 'image/png', '.webp': 'image/webp', '.woff2': 'font/woff2'
+  '.json': 'application/json', '.png': 'image/png', '.webp': 'image/webp', '.woff2': 'font/woff2', '.mp3': 'audio/mpeg', '.glb': 'model/gltf-binary', '.ktx2': 'image/ktx2', '.wasm': 'application/wasm', '.bin': 'application/octet-stream'
 }
 
 const http = createServer(async (req, res) => {
@@ -32,7 +32,7 @@ const http = createServer(async (req, res) => {
   try {
     const body = await readFile(file)
     res.setHeader('Content-Type', TYPES[extname(file)] ?? 'application/octet-stream')
-    res.setHeader('Cache-Control', path.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : path.startsWith('/tex/') ? 'public, max-age=86400' : 'no-cache')
+    res.setHeader('Cache-Control', path.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : /^\/(tex|gpu|level|models|props|audio|basis)\//.test(path) ? 'public, max-age=86400' : 'no-cache')
     res.end(body)
   } catch {
     res.writeHead(404, { 'Content-Type': 'text/plain' }).end('Not found')
@@ -123,11 +123,20 @@ io.on('connection', socket => {
   })
 })
 
+const TICK = 0.05
 let last = performance.now()
+let owed = 0
 setInterval(() => {
   const now = performance.now()
-  const dt = Math.min(0.25, (now - last) / 1000)
+  owed = Math.min(0.5, owed + (now - last) / 1000)
   last = now
+  while (owed >= TICK) {
+    owed -= TICK
+    advance(TICK)
+  }
+}, 25)
+
+function advance(dt: number) {
   for (const room of [...rooms.values()]) {
     try {
       room.tick(dt)
@@ -139,7 +148,7 @@ setInterval(() => {
     room.emptySince = room.online.length ? 0 : room.emptySince + dt
     if (room.emptySince > 90) rooms.delete(room.code)
   }
-}, 50)
+}
 
 http.listen(PORT, HOST, () => console.log(`The Unaccounted is listening on http://localhost:${PORT}`))
 

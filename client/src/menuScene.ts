@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { play } from './audio'
-import { buildRemnant } from './models'
+import { newRemnant } from './models'
+import { Body, rest } from './rig'
 import { state } from './store'
 import { Materials } from './materials'
 import { glowTexture } from './textures'
@@ -15,12 +16,13 @@ export class MenuScene {
   private readonly bolt = new THREE.DirectionalLight(0xc6dcf0, 0)
   private readonly lamp = new THREE.PointLight(0xffc37a, 30, 18)
   private readonly lampGlow: THREE.Sprite
-  private readonly watcher = buildRemnant()
+  private readonly watcher: Body
   private clock = 0
   private storm = 6
   private flash = 0
 
   constructor(materials: Materials) {
+    this.watcher = newRemnant()
     const s = this.scene
     s.background = new THREE.Color(0x0d1416)
     s.fog = new THREE.FogExp2(0x0d1416, 0.031)
@@ -32,7 +34,7 @@ export class MenuScene {
       c.needsUpdate = true
       return c
     }
-    const concrete = new THREE.MeshStandardMaterial({ map: tiled(materials.metal.map!, 5, 2), normalMap: tiled(materials.metal.normalMap!, 5, 2), color: 0x767c76, roughness: 0.92 })
+    const concrete = new THREE.MeshStandardMaterial({ map: tiled(materials.sets.metal.map, 5, 2), normalMap: tiled(materials.sets.metal.normalMap, 5, 2), color: 0x767c76, roughness: 0.92 })
     const block = (w: number, h: number, d: number, x: number, y: number, z: number, m: THREE.Material = concrete) => {
       const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m)
       o.position.set(x, y, z)
@@ -60,7 +62,7 @@ export class MenuScene {
     for (const x of [-11, 0.2, 2.6, 5, 7.4, 9.8, 12]) for (const y of [5, 7.4]) pane(x, y, -9.97)
     for (const x of [-11, 8.4, 11]) pane(x, 2.2, -9.97)
     for (const x of [-8.6, -6.5, -4.4]) for (const y of [4, 6.6, 9.2, 11.4]) pane(x, y, -11.47)
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(120, 80), new THREE.MeshStandardMaterial({ map: tiled(materials.metal.map!, 20, 14), normalMap: tiled(materials.metal.normalMap!, 20, 14), roughnessMap: tiled(materials.floor.roughnessMap!, 9, 6), color: 0x3c4344, roughness: 0.7, metalness: 0 }))
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(120, 80), new THREE.MeshStandardMaterial({ map: tiled(materials.sets.metal.map, 20, 14), normalMap: tiled(materials.sets.metal.normalMap, 20, 14), roughnessMap: tiled(materials.sets.floor.orm, 9, 6), color: 0x3c4344, roughness: 0.7, metalness: 0 }))
     ground.rotation.x = -Math.PI / 2
     s.add(ground)
     for (let i = 0; i < 26; i++) {
@@ -87,8 +89,6 @@ export class MenuScene {
     this.lampGlow.position.set(3, 3.05, -8.2)
     this.lampGlow.scale.setScalar(2.2)
     s.add(this.lampGlow)
-    this.watcher.group.position.set(3.1, 0, -7.6)
-    this.watcher.group.rotation.y = Math.PI
     s.add(this.watcher.group)
     const n = 2600
     this.drops = new Float32Array(n * 3)
@@ -126,7 +126,7 @@ export class MenuScene {
     this.lamp.intensity = alive ? 34 : 2
     ;(this.lampGlow.material as THREE.SpriteMaterial).opacity = alive ? 0.75 : 0.06
     this.watcher.group.visible = t % 23 > 9 && t % 23 < 19
-    this.watcher.animate(dt, 0, false, true)
+    if (this.watcher.group.visible) this.watcher.update(dt, 3.1, -7.6, { ...rest, yaw: Math.PI, watch: true })
     this.storm -= dt
     if (this.storm < 0) {
       this.storm = 9 + Math.random() * 14

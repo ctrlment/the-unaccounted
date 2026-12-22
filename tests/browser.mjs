@@ -59,7 +59,7 @@ const drive = (page, lever, helper) => page.evaluate(async ([lever, helper]) => 
       let i = 0
       const next = () => { tap('#key-' + answers.code[i++]); if (i < 4) setTimeout(next, 120) }
       next()
-    } else setTimeout(() => tap('#submit'), 200)
+    } else setTimeout(() => tap('#submit'), 500)
   }
   let busy = 0
   const bot = new Bot({
@@ -68,9 +68,10 @@ const drive = (page, lever, helper) => page.evaluate(async ([lever, helper]) => 
       if (performance.now() < busy) return
       if (['breaker', 'safe', 'keypad'].includes(a.kind)) {
         busy = performance.now() + 2500
-        window.game().set({ panel: { kind: a.kind } })
+        window.game().set({ panel: null })
+        setTimeout(() => window.game().set({ panel: { kind: a.kind } }), 60)
         window.log.push('panel ' + a.kind)
-        setTimeout(() => solve(a.kind), 300)
+        setTimeout(() => solve(a.kind), 700)
       } else send('act', a)
     }
   }, answers, 3.9, lever, helper, 1.3)

@@ -1,7 +1,8 @@
 import { ReactNode, useEffect, useRef, useState } from 'react'
 import { GH, GW, ROOM_NAMES, ROOM_X, ROOM_Y, doors, grid, toCell } from '../../shared/map'
 import { Difficulty, ItemKind, SYMBOL_COUNT } from '../../shared/types'
-import { play, unlock, volume } from './audio'
+import { AudioEngine, engine as audio, play, unlock, volume } from './audio'
+import sounds from './sounds.json'
 import { Engine, INTRO } from './engine'
 import { SOLO_BUILD, hasSeat, invite, invitedTo, isSolo, leave, online, playSolo, savedGame, send } from './net'
 import { BINDS, Settings, keyName, load, save, set, state, useStore } from './store'
@@ -64,6 +65,7 @@ export function App() {
     {screen === 'lobby' && <LobbySheet />}
     {screen === 'game' && <Hud />}
     {screen === 'results' && <Results />}
+    <Stats />
     <Status />
   </main>
 }
@@ -91,6 +93,18 @@ const Logo = () => <h1 className="logo" aria-label="The Unaccounted">
 function Loading() {
   const k = useStore(s => s.loading)
   return <div className="loading"><Logo /><progress max={1} value={k} aria-label="Loading" /></div>
+}
+
+function Stats() {
+  const s = useStore(x => x.stats), on = useStore(x => x.settings.stats)
+  const screen = useStore(x => x.screen)
+  if (!on || !s || screen !== 'game') return null
+  const n = (v: number, d = 1) => v.toFixed(d)
+  return <pre id="perf">{`${n(s.fps, 0)} FPS   ${n(s.frame)} ms   worst 1% ${n(s.worst)} ms
+CPU logic ${n(s.logic, 2)} ms   submit ${n(s.submit, 2)} ms   GPU ${s.gpu === null ? 'not exposed' : n(s.gpu, 2) + ' ms'}
+${s.calls} draw calls   ${s.triangles.toLocaleString()} triangles
+${s.geometries} geometries   ${s.textures} textures   heap ${s.heap === null ? 'not exposed' : n(s.heap, 0) + ' MB'}
+${s.width} x ${s.height}   ${s.device}`}</pre>
 }
 
 function Status() {
@@ -135,7 +149,8 @@ function Menu() {
 const Credits = () => <section className="sheet">
   <h2>Credits</h2>
   <p>Built for Curtis, with Claude.</p>
-  <p>Every model, material, sound and document in the facility was made for this game. Nothing was taken from an asset store.</p>
+  <p>The building, characters, materials and documents were made for this game.</p>
+  <p>Antique camera by UX3D and teacup from the Khronos glTF samples, both public domain. Many of the sounds are recordings from the FilmCow Royalty Free Sound Effects Library.</p>
   <p>Drawn with three.js. Lettering is Barlow Condensed by Jeremy Tribby and Special Elite by Astigmatic.</p>
   <Button onClick={() => set({ screen: 'menu' })}>Back</Button>
 </section>
@@ -202,9 +217,9 @@ function SettingsForm() {
     save('settings', settings)
     volume()
   }
-  const range = (key: 'sensitivity' | 'volume' | 'brightness' | 'fov' | 'scale', label: string, min: number, max: number, step = 0.05) =>
+  const range = (key: 'sensitivity' | 'volume' | 'effects' | 'ambience' | 'music' | 'brightness' | 'fov' | 'scale', label: string, min: number, max: number, step = 0.05) =>
     <label className="name">{label}<input id={key} type="range" min={min} max={max} step={step} value={s[key]} onChange={e => change({ [key]: Number(e.target.value) })} /></label>
-  const check = (key: 'flashes' | 'sway' | 'subtitles', label: string) =>
+  const check = (key: 'flashes' | 'sway' | 'subtitles' | 'stats', label: string) =>
     <label className="check"><input id={key} type="checkbox" checked={s[key]} onChange={e => change({ [key]: e.target.checked })} />{label}</label>
   const full = document.fullscreenEnabled
   return <>
@@ -212,7 +227,8 @@ function SettingsForm() {
     <div className="calibrate" style={{ filter: `brightness(${s.brightness})` }}>{[60, 46, 34, 24, 16, 9].map(l => <i key={l} style={{ background: `rgb(${l},${l},${l})` }} />)}</div>
     {range('sensitivity', 'Look sensitivity', 0.3, 2.5)}
     {range('fov', `Field of view, ${s.fov} degrees`, 60, 95, 1)}
-    {range('volume', 'Volume', 0, 1)}
+    {range('volume', 'Master volume', 0, 1)}
+    <div className="trio">{range('effects', 'Effects', 0, 1)}{range('ambience', 'Ambience', 0, 1)}{range('music', 'Music', 0, 1)}</div>
     <label className="name">Graphics<select id="quality" value={s.quality} onChange={e => change({ quality: e.target.value as Settings['quality'] })}>
       <option value="low">Low</option><option value="medium">Medium, flashlight shadows</option><option value="high">High, colour grading and smooth edges</option><option value="ultra">Ultra, ambient occlusion</option>
     </select></label>
@@ -223,6 +239,7 @@ function SettingsForm() {
     {check('flashes', 'Flickering lights')}
     {check('sway', 'Camera movement and shake')}
     {check('subtitles', 'Sound captions')}
+    {check('stats', 'Performance display, F3')}
     {full && <Button quiet onClick={() => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {})}>Toggle fullscreen</Button>}
     {!state.touch && <Keys />}
   </>
@@ -254,7 +271,26 @@ function Keys() {
     <button key={k} className="quiet" onClick={() => setWaiting(k)}><span>{label}</span><b>{waiting === k ? 'Press a key' : keyName(binds[k])}</b></button>)}</div></details>
 }
 
-const SettingsSheet = ({ back }: { back: () => void }) => <section className="sheet"><h2>Settings</h2><SettingsForm /><Button onClick={back}>Done</Button></section>
+const SettingsSheet = ({ back }: { back: () => void }) => <section className="sheet"><h2>Settings</h2><SettingsForm /><Bench /><Button onClick={back}>Done</Button></section>
+
+function Bench() {
+  const b = useStore(s => s.bench)
+  const [copied, setCopied] = useState(false)
+  const run = () => {
+    playSolo('uneasy')
+    const wait = setInterval(() => {
+      if (state.screen !== 'game' || !state.world || !state.me) return
+      clearInterval(wait)
+      engine?.startBench()
+    }, 100)
+  }
+  const text = b && `The Unaccounted benchmark\n${b.device}\n${b.width} x ${b.height}, ${b.quality}\nAverage ${b.average.toFixed(1)} FPS, slowest 1% ${b.low.toFixed(1)} FPS\nFrame ${b.frame.toFixed(2)} ms${b.gpu ? `, GPU ${b.gpu.toFixed(2)} ms` : ''}`
+  return <div className="bench">
+    <Button id="benchmark" quiet onClick={run}>Run benchmark, 25 seconds</Button>
+    {b && <><pre>{text}</pre>{b.capped && <p className="note">Frames were almost all the same length, so your screen's refresh rate was probably the limit.</p>}
+      <Button quiet onClick={() => navigator.clipboard?.writeText(text!).then(() => setCopied(true)).catch(() => {})}>{copied ? 'Copied' : 'Copy result'}</Button></>}
+  </div>
+}
 
 function Controls() {
   const touch = useStore(s => s.touch), k = useStore(s => s.settings.binds)
@@ -318,6 +354,7 @@ function Hud() {
   const goal = me && world ? objective(s) : ''
   const placed = useRecent(s.place, 4), told = useRecent(goal + (panel ? 'p' : ''), 8)
   if (!me || !world) return <div className="black" />
+  if (s.benching) return <div className="benching">Measuring</div>
   if (s.intro >= 0) return <Intro />
   const alive = me.status === 'ok', hunter = me.monster
   const low = me.hp <= 45 && !hunter
@@ -517,7 +554,7 @@ const Pause = ({ close }: { close: () => void }) => <section className="sheet in
   <Button id="resume" onClick={close}>Return</Button>
   <SettingsForm />
   <h3>Controls</h3><Controls />
-  <p className="note">{state.fps} frames a second</p>
+
   <Button quiet onClick={leave}>Leave the match</Button>
 </section>
 
@@ -549,5 +586,5 @@ function Results() {
   </section>
 }
 
-export const testHandle = () => ({ engine, state, set, send })
+export const testHandle = () => ({ engine, state, set, send, audio: () => audio, AudioEngine, sounds })
 if (import.meta.env.VITE_TEST === '1') (window as unknown as { game: typeof testHandle }).game = testHandle

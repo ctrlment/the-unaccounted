@@ -193,3 +193,9 @@ output { font: 400 34px var(--type); text-align: center; background: #0d1f17; co
   .touch .use { top: 60%; min-height: 52px; padding: 8px 20px; background: rgba(8, 12, 12, 0.55); border: 1px solid rgba(221, 214, 191, 0.5); }
 }
 @media (prefers-reduced-motion: reduce) { .grain, .device, .says p { animation: none; } }
+
+#perf { position: absolute; right: var(--right); top: calc(var(--top) + 48px); margin: 0; padding: 8px 12px; background: rgba(0, 0, 0, 0.72); color: #cfe3c8; font: 13px/1.5 ui-monospace, Consolas, monospace; pointer-events: none; z-index: 8; max-width: calc(100% - 24px); white-space: pre-wrap; }
+.trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.bench { display: grid; gap: 8px; }
+.bench pre { margin: 0; padding: 12px; background: #0a0f0f; font: 14px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
+.benching { position: absolute; left: var(--left); bottom: var(--bottom); }

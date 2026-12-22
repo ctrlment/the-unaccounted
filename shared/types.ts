@@ -26,7 +26,7 @@ export interface PageData { title: string; text: string; digit: number }
 export type ScareKind =
   | 'figure' | 'crossing' | 'slam' | 'phone' | 'knock' | 'steps' | 'locker'
   | 'mannequin' | 'blackout' | 'face' | 'television' | 'double'
-  | 'creak' | 'chair' | 'outage'
+  | 'creak' | 'chair' | 'outage' | 'glimpse' | 'breath' | 'lull'
 
 export type GameEvent =
   | { type: 'sfx'; kind: string; x: number; z: number }

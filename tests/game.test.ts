@@ -126,6 +126,7 @@ describe('the remnant', () => {
   it('cannot see through closed doors', () => {
     const g = duel()
     g.world.open.fill(false)
+    g.world.locked.fill(true)
     for (let i = 0; i < 20; i++) g.tick(0.05)
     expect(g.monster.mode).not.toBe('chasing')
   })
@@ -196,7 +197,7 @@ describe('saving', () => {
 })
 
 describe('scares', () => {
-  it('offers fifteen kinds and fires a varied set over time', () => {
+  it('offers eighteen kinds and fires a varied set over time', () => {
     const g = new Game({ seats: [seat(0), seat(1)], difficulty: 'uneasy', seed: 8 })
     const seen = new Set<string>()
     for (let i = 0; i < 72000; i++) {
@@ -208,6 +209,27 @@ describe('scares', () => {
       for (const { event } of g.drain()) if (event.type === 'scare') seen.add(event.kind)
       if (i % 200 === 0) for (const p of g.players.values()) p.yaw += 1
     }
-    expect(seen.size).toBeGreaterThanOrEqual(12)
+    expect(seen.size).toBeGreaterThanOrEqual(15)
+  })
+
+  it('does not keep a fixed rhythm and never repeats an event straight away', () => {
+    const g = new Game({ seats: [seat(0), seat(1)], difficulty: 'uneasy', seed: 31 })
+    const at: number[] = [], kinds: string[] = []
+    for (let i = 0; i < 72000; i++) {
+      g.monster.mode = 'dormant'
+      g.world.power = true
+      for (const p of g.players.values()) p.safeUntil = 1e9
+      g.tick(0.05)
+      for (const { event } of g.drain()) if (event.type === 'scare') {
+        at.push(g.time)
+        kinds.push(event.kind)
+      }
+    }
+    const gaps = at.slice(1).map((t, i) => t - at[i])
+    const mean = gaps.reduce((a, b) => a + b, 0) / gaps.length
+    const spread = Math.sqrt(gaps.reduce((a, b) => a + (b - mean) ** 2, 0) / gaps.length)
+    expect(gaps.length).toBeGreaterThan(40)
+    expect(spread / mean).toBeGreaterThan(0.35)
+    expect(kinds.some((k, i) => i > 0 && k === kinds[i - 1])).toBe(false)
   })
 })

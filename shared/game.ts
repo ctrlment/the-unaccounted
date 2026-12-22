@@ -21,7 +21,7 @@ const TUNING = {
   nightmare: { damage: 100, chase: 4.45, walk: 2.5, view: 19, wake: 14, bleed: 40 }
 }
 
-const SCARES: ScareKind[] = ['figure', 'crossing', 'slam', 'phone', 'knock', 'steps', 'locker', 'mannequin', 'blackout', 'face', 'television', 'double', 'creak', 'chair', 'outage']
+const SCARES: ScareKind[] = ['figure', 'crossing', 'slam', 'phone', 'knock', 'steps', 'locker', 'mannequin', 'blackout', 'face', 'television', 'double', 'creak', 'chair', 'outage', 'glimpse', 'breath', 'lull']
 const SHARED = new Set<ScareKind>(['slam', 'phone', 'blackout', 'locker', 'creak', 'outage'])
 
 export class Game {
@@ -44,6 +44,8 @@ export class Game {
   private revives = 0
   private pending: { kind: ScareKind; id: string; at: number } | null = null
   private recent: ScareKind[] = []
+  private readonly memory = new Map<string, { times: number; worked: number }>()
+  private watching: { kind: ScareKind; id: string; until: number; yaw: number } | null = null
   private readonly pinged = new Map<string, number>()
   private readonly escaped: string[] = []
   private readonly lost: string[] = []
@@ -760,18 +762,43 @@ export class Game {
     m.gz = m.z
   }
 
+  private recall(id: string, kind: ScareKind) {
+    const key = `${id}:${kind}`
+    let m = this.memory.get(key)
+    if (!m) this.memory.set(key, m = { times: 0, worked: 0 })
+    return m
+  }
+
+  private react() {
+    const w = this.watching
+    if (!w) return
+    const p = this.players.get(w.id)
+    if (!p || this.time > w.until) return void (this.watching = null)
+    const spun = Math.abs(Math.atan2(Math.sin(p.yaw - w.yaw), Math.cos(p.yaw - w.yaw)))
+    if (p.run || p.hide >= 0 || spun > 1.6) {
+      this.recall(w.id, w.kind).worked++
+      this.watching = null
+    }
+  }
+
+  private pause() {
+    const calm = [...this.players.values()].filter(p => !p.monster).length > 1 ? 24 : 28
+    return 12 + Math.min(85, -Math.log(1 - this.rand() * 0.985) * calm)
+  }
+
   private weigh(kind: ScareKind, p: Player, alone: boolean, dark: boolean): number {
     if (this.recent.includes(kind)) return 0
-    const hid = this.hideUse.reduce((a, b) => a + b, 0)
-    const solitary = kind === 'steps' || kind === 'double' || kind === 'chair' || kind === 'figure'
+    const solitary = kind === 'steps' || kind === 'double' || kind === 'chair' || kind === 'figure' || kind === 'breath' || kind === 'glimpse'
     let w = solitary && alone ? 2.4 : 1
     if (kind === 'double' && this.players.size < 2) return 0
     if ((kind === 'blackout' || kind === 'outage') && !this.world.power) return 0
-    if (kind === 'locker') w *= 0.6 + Math.min(2, hid * 0.35)
-    if ((kind === 'knock' || kind === 'creak') && dark) w *= 1.6
+    if (kind === 'lull') return p.hide >= 0 || this.time - p.hidAt < 40 ? 3 : 0.4
+    if (kind === 'locker') w *= 0.6 + Math.min(2, this.hideUse.reduce((a, b) => a + b, 0) * 0.35)
+    if ((kind === 'knock' || kind === 'creak' || kind === 'breath') && dark) w *= 1.6
     if (kind === 'face') w *= this.tension > 60 ? 1 : 0.15
     if (kind === 'crossing' && p.run) w *= 1.8
-    return w
+    const m = this.recall(p.id, kind)
+    return (w * (1 + Math.min(1.5, m.worked * 0.5))) / (1 + m.times * 0.7)
   }
 
   private direct(dt: number) {
@@ -782,19 +809,25 @@ export class Game {
     const unlit = (p: Player) => !p.light || p.battery <= 0
     const stress = alive.reduce((n, p) => n + (unlit(p) ? 0.5 : 0) + (isolation(p) > 12 ? 0.35 : 0) + (p.hide >= 0 ? 0.3 : 0), 0) / alive.length
     this.tension = Math.max(0, this.tension + dt * (calm ? 1 + stress : -2))
+    this.react()
     if (this.pending) {
       if (!calm) this.pending = null
       else if (this.time >= this.pending.at) {
         const { kind, id } = this.pending
         this.pending = null
         this.scare(kind, id)
+        const p = this.players.get(id)
+        if (p) {
+          this.recall(id, kind).times++
+          this.watching = { kind, id, until: this.time + 3, yaw: p.yaw }
+        }
       }
       return
     }
     this.nextScare -= dt * (1 + stress * 0.4)
     if (this.nextScare > 0 || !calm) return
     if (this.rand() < 0.2 && this.tension < 120) {
-      this.nextScare = 25 + this.rand() * 25
+      this.nextScare = this.pause()
       if (this.rand() < 0.5) this.emit(null, { type: 'hush', seconds: 6 })
       return
     }
@@ -803,7 +836,7 @@ export class Game {
     let roll = this.rand() * weights.reduce((a, b) => a + b, 0)
     const kind = SCARES[Math.max(0, weights.findIndex(w => (roll -= w) <= 0))]
     this.recent = [...this.recent.slice(-4), kind]
-    this.nextScare = 22 + this.rand() * 40
+    this.nextScare = this.pause()
     this.tension = 0
     const hush = this.rand() < 0.6 ? 3 + this.rand() * 3 : 0
     if (hush) this.emit(p.id, { type: 'hush', seconds: hush })
@@ -825,6 +858,15 @@ export class Game {
       if (d < 4) return void (this.nextScare = 4)
       x += fx * d
       z += fz * d
+    } else if (kind === 'glimpse') {
+      const side = this.rand() < 0.5 ? 1 : -1, a = p.yaw + side * (1.05 + this.rand() * 0.35)
+      const gx = -Math.sin(a), gz = -Math.cos(a), d = cast(gx, gz, 7)
+      if (d < 3) return void (this.nextScare = 4)
+      x += gx * d
+      z += gz * d
+    } else if (kind === 'breath') {
+      x -= fx * 1.1
+      z -= fz * 1.1
     } else if (kind === 'slam') {
       const near = doors
         .filter(o => this.world.open[o.id] && o.id !== EXIT_DOOR && !this.blocked(o.id))
