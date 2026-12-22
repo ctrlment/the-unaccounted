@@ -1,0 +1,20 @@
+# The Unaccounted
+
+Browser horror game. React, TypeScript, Three.js, Node, Socket.IO.
+
+## Rules
+
+- No comments anywhere in code. Explanations go in `docs/`.
+- Every piece of work needs a blueprint in `docs/blueprints/` and a tracking issue before it is done.
+- Game rules live in `shared/` only. The server and solo play run the same code.
+- Never send puzzle answers to a client before the player has found them.
+
+## Docs
+
+- `docs/architecture.md`: how the parts fit and what the server trusts
+- `docs/deployment.md`: running it, hosting it, custom domains, HTTPS
+- `docs/status.md`: what is finished and what is not
+- `docs/asset-licenses.md`: where art, sound and fonts come from
+- `docs/blueprints/001-playable-foundation.md`: Phase 1
+- `docs/blueprints/002-studio-quality.md`: materials, lighting, director, interface
+- `docs/blueprints/003-public-server.md`: the live server and how updates reach it

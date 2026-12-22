@@ -1,0 +1,22 @@
+[Unit]
+Description=The Unaccounted game server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/unaccounted/repo
+ExecStart=/usr/bin/node /opt/unaccounted/repo/dist/server.js
+Environment=PORT=8090
+Environment=HOST=127.0.0.1
+Environment=NODE_ENV=production
+User=nobody
+Restart=always
+RestartSec=2
+MemoryMax=900M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,4 @@
+the-unaccounted.zap.cloud, unaccounted.147-189-170-175.sslip.io {
+	encode gzip
+	reverse_proxy 127.0.0.1:8090
+}
