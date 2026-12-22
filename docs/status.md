@@ -9,11 +9,11 @@
 - Five puzzles, shared objectives, separate inventories, items that can be dropped for others
 - The Remnant, controlled by the computer or by a player
 - Horror director: tracks separation, darkness, hiding, noise from running and recent scares. Eighteen events with irregular gaps. It remembers which ones worked on each player
-- Baked light and bounce for every room. Materials with color, normal, roughness, metal and occlusion maps, compressed for the graphics card. Decals, flashlight shadows, patterned beam that adjusts to distance, dust
+- Baked light with four bounces for every room. Materials with color, normal, roughness, metal and occlusion maps, compressed for the graphics card. Decals, flashlight shadows, patterned beam that adjusts to distance, dust
 - Surfaces built from photo scans
 - Survivor and Remnant move with motion capture: shuffle, limp, creep, sprint, walk, run and crouch. Planted feet, reaching arms and breathing. Gloved first person hands
 - 31 kinds of recorded sound with direction, distance, walls and echo. Separate effects, ambience and music volumes
-- High adds color grading and smooth edges. Ultra adds ambient occlusion
+- High adds color grading, smooth edges and close-up surface detail. Ultra adds floor reflections, corner shading and glow. Extreme adds a flashlight beam in the air, sharper shadows and extra resolution
 - Momentum, crouching, leaning, stamina, footsteps for tile, wet floor and metal
 - Solo progress saved every five seconds
 - Settings: graphics, resolution scale, brightness calibration, field of view, sensitivity, key rebinding, captions, reduced flashing, reduced jumpscares, reduced motion, fullscreen

@@ -8,11 +8,12 @@ import { CELL, GH, GW, doors, isFloor, roomAt, toWorld } from '../shared/map'
 
 const OUT = process.argv[2] ?? 'client/public/level'
 const RAYS = process.argv[3] ?? '96'
+const BOUNCES = '4'
 const TMP = 'dist/bake'
 mkdirSync(OUT, { recursive: true })
 mkdirSync(TMP, { recursive: true })
 
-const TILE = 16, PITCH = TILE + 2, ATLAS = 1024, ROW = Math.floor(ATLAS / PITCH)
+const TILE = 32, PITCH = TILE + 2, ATLAS = 2048, ROW = Math.floor(ATLAS / PITCH)
 const ALBEDO: Record<string, number> = { wall: 0.36, floor: 0.15, ceiling: 0.42, metal: 0.38, wood: 0.24, cloth: 0.4, plain: 0.5, gloss: 0.3 }
 const SMOOTH = new Set<Kind>(['wall', 'floor', 'ceiling'])
 
@@ -61,7 +62,7 @@ for (const [key, src] of b.buckets) {
       lm = [((id % ROW) * PITCH + 1.5 + x * (TILE - 1)) / ATLAS, (Math.floor(id / ROW) * PITCH + 1.5 + y * (TILE - 1)) / ATLAS]
     }
     const q = (v: number, k: number) => Math.round(v * k)
-    const id = [q(p[0], 2000), q(p[1], 2000), q(p[2], 2000), q(n[0], 60), q(n[1], 60), q(n[2], 60), q(uv[0], 3000), q(uv[1], 3000), q(c[0], 200), q(c[1], 200), q(c[2], 200), q(lm[0], 9000), q(lm[1], 9000)].join()
+    const id = [q(p[0], 2000), q(p[1], 2000), q(p[2], 2000), q(n[0], 60), q(n[1], 60), q(n[2], 60), q(uv[0], 3000), q(uv[1], 3000), q(c[0], 200), q(c[1], 200), q(c[2], 200), q(lm[0], 18000), q(lm[1], 18000)].join()
     let k = seen.get(id)
     if (k === undefined) {
       k = m.pos.length / 3
@@ -104,7 +105,7 @@ const head = Buffer.from(new Int32Array([triangles.length / 10, lamps.length + b
 writeFileSync(`${TMP}/scene.raw`, Buffer.concat([head, Buffer.from(new Float32Array(triangles).buffer), lights, Buffer.from(new Float32Array(samples).buffer)]))
 execFileSync('gcc', ['-O3', '-march=native', '-ffast-math', '-o', `${TMP}/bake`, 'tools/bake.c', '-lm', '-lpthread'])
 const started = Date.now()
-if (RAYS !== 'keep') console.log(execFileSync(`${TMP}/bake`, [`${TMP}/scene.raw`, `${TMP}/light.raw`, RAYS, '2']).toString().trim(), `${((Date.now() - started) / 1000).toFixed(1)}s`)
+if (RAYS !== 'keep') console.log(execFileSync(`${TMP}/bake`, [`${TMP}/scene.raw`, `${TMP}/light.raw`, RAYS, '2', BOUNCES]).toString().trim(), `${((Date.now() - started) / 1000).toFixed(1)}s`)
 const raw = readFileSync(`${TMP}/light.raw`)
 const lit = new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4)
 

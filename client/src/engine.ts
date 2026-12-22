@@ -17,18 +17,24 @@ import {
 } from './models'
 import { Perf } from './perf'
 import { Body, Pose, loadBody, loadMotion, rest } from './rig'
+import { Mirror } from './mirror'
 import { Post } from './post'
 import { isSolo, leave, onEvent, send, snaps } from './net'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { lit } from './lighting'
-import { Prompt, caption, set, state } from './store'
+import { Prompt, caption, load, set, state } from './store'
 import { labelTexture, screenTexture, symbolTexture } from './textures'
 
 const QUALITY = {
-  low: { ratio: 0.8, shine: 0, shadow: 0, dust: 0, post: 0 },
-  medium: { ratio: 1.25, shine: 1, shadow: 768, dust: 90, post: 0 },
-  high: { ratio: 1.6, shine: 1, shadow: 1536, dust: 160, post: 1 },
-  ultra: { ratio: 2, shine: 1, shadow: 2048, dust: 260, post: 2 }
+  low: { least: 0, ratio: 0.8, shine: 0, shadow: 0, dust: 0, post: 0, fine: 0, mirror: 0 },
+  medium: { least: 0, ratio: 1.25, shine: 1, shadow: 768, dust: 90, post: 0, fine: 0, mirror: 0 },
+  high: { least: 0, ratio: 1.6, shine: 1, shadow: 1536, dust: 160, post: 1, fine: 1, mirror: 0 },
+  ultra: { least: 0, ratio: 2, shine: 1, shadow: 2048, dust: 260, post: 2, fine: 1, mirror: 0.5 },
+  extreme: { least: 1.25, ratio: 2, shine: 1, shadow: 4096, dust: 260, post: 3, fine: 1, mirror: 0.75 }
+}
+const suggest = (device: string) => {
+  if (/RTX (50[7-9]|40[89])\d/.test(device)) return 'extreme'
+  return /RTX [2-9]\d{3}|RX (6[6-9]|7|9)\d{2,3}|Apple M[2-9]/.test(device) ? 'ultra' : null
 }
 export const INTRO = 11
 const TICK = 1 / 120
@@ -114,6 +120,7 @@ export class Engine {
   private readonly outages = new Map<number, number>()
   private readonly slow = new Map<number, number>()
   private post: Post | null = null
+  private mirror: Mirror | null = null
   private sinceCull = 9
   private lean = 0
   private exposure = 1.2
@@ -155,6 +162,8 @@ export class Engine {
     this.lamps = level.lamps
     this.beacons = level.beacons
     this.perf = new Perf(renderer)
+    const better = load('settings', null) === null && suggest(this.perf.device)
+    if (better) set({ settings: { ...state.settings, quality: better } })
     this.menu = new MenuScene(materials)
     this.fixtures = buildFixtures()
     this.tank = buildTank()
@@ -737,7 +746,7 @@ export class Engine {
         this.settle = 0
       }
     }
-    const ratio = Math.min(devicePixelRatio, q.ratio) * state.settings.scale * this.adaptive
+    const ratio = Math.min(Math.max(devicePixelRatio, q.least), q.ratio) * state.settings.scale * this.adaptive
     const key = `${w}x${h}${state.settings.quality}${ratio}`
     if (this.quality !== key) {
       const preset = !this.quality.includes(state.settings.quality)
@@ -752,11 +761,17 @@ export class Engine {
         light.uShine.value = q.shine
         this.mate.visible = q.shine > 0
         this.post?.dispose()
-        this.post = q.post ? new Post(this.renderer, this.scene, this.camera, q.post > 1) : null
+        this.post = q.post ? new Post(this.renderer, this.scene, this.camera, q.post, this.torch) : null
+        light.uFine.value = q.fine
+        this.mirror?.dispose()
+        this.mirror = q.mirror ? new Mirror() : null
+        this.mate.castShadow = q.post > 2
+        this.mate.shadow.mapSize.set(1024, 1024)
         this.dust.geometry.setDrawRange(0, q.dust)
         this.shadowKey = ''
       }
       this.post?.size(w, h, ratio)
+      this.mirror?.size(w * ratio * q.mirror, h * ratio * q.mirror)
     }
     const started = performance.now()
     this.submitted = 0
@@ -811,6 +826,8 @@ export class Engine {
 
   private present(scene: THREE.Scene, camera: THREE.PerspectiveCamera, dread: number) {
     const t = performance.now()
+    if (this.mirror && scene === this.scene) this.mirror.render(this.renderer, scene, camera, [this.hand, this.palm, this.dust, this.head.group])
+    else light.uMirrorOn.value = 0
     if (this.post) this.post.render(scene, camera, t / 1000, dread, this.hurtGlow)
     else this.renderer.render(scene, camera)
     this.submitted += performance.now() - t

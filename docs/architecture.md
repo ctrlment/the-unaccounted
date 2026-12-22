@@ -12,7 +12,8 @@
 | `client/src/rig.ts` | Skeletons, walking, reaching, breathing |
 | `client/src/audio.ts` | Recorded and synthesised sound in 3D |
 | `client/src/perf.ts` | Live measurements |
-| `client/src/post.ts` | Color grading and ambient occlusion |
+| `client/src/post.ts` | Color grading, corner shading, light in the air, glow |
+| `client/src/mirror.ts` | Floor reflections |
 | `tools/` | Creates materials, characters, packed sounds and the baked level |
 | `client/src/App.tsx` | Menus, HUD, puzzle panels |
 | `tests/` | See `docs/testing.md` |
@@ -39,7 +40,7 @@ Fuses and the first page are never placed in rooms that start locked. The tests 
 
 ## Changing the building
 
-The level is prepared ahead of time. After editing `shared/map.ts`, `facility.ts` or `builder.ts`, run `npm run assets:level` (about four and a half minutes on two cores, needs `gcc`). Without it the picture will not match the walls.
+The level is prepared ahead of time. After editing `shared/map.ts`, `facility.ts` or `builder.ts`, run `npm run assets:level` (needs `gcc`; 96 rays per point, about an hour and a half on two cores). For the full 1,024 rays use a graphics card, see below. Without it the picture will not match the walls.
 
 | Edited | Run |
 | --- | --- |
@@ -47,3 +48,12 @@ The level is prepared ahead of time. After editing `shared/map.ts`, `facility.ts
 | Characters or gloves | `npm run assets:characters` (Python with numpy, scikit-image, fast-simplification) |
 | Files in `assets/scans/` or `tools/make_textures.py` | `npm run assets:materials` (needs `toktx` from KTX-Software) |
 | Motion capture | `python3 tools/motion.py <folder of BVH files> client/public/models/motion.bin` |
+
+## Calculating the light on a graphics card
+
+1. `npm run assets:level` with `keep` as the last argument writes `dist/bake/scene.raw`. Compress it to `scene.gz`.
+2. Compile `tools/bake.c` with `clang --target=wasm32 -O3 -ffast-math -msimd128 -nostdlib -mbulk-memory -Wl,--no-entry` to `bake.wasm`. It sorts the triangles for the search.
+3. Put both files where a browser may fetch them. Run `tools/gpu/bake.js` in a page's console, then `gpuBake(address, 1024)`.
+4. Save `gbake.out` as `dist/bake/light.raw` and run the level tool with `keep` again.
+
+An RTX 5070 took about 12 minutes for 2,564,389 points in December 2026.

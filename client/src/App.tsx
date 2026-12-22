@@ -233,7 +233,7 @@ function SettingsForm() {
     {range('volume', 'Master volume', 0, 1)}
     <div className="trio">{range('effects', 'Effects', 0, 1)}{range('ambience', 'Ambience', 0, 1)}{range('music', 'Music', 0, 1)}</div>
     <label className="name">Graphics<select id="quality" value={s.quality} onChange={e => change({ quality: e.target.value as Settings['quality'] })}>
-      <option value="low">Low</option><option value="medium">Medium, flashlight shadows</option><option value="high">High, colour grading and smooth edges</option><option value="ultra">Ultra, ambient occlusion</option>
+      <option value="low">Low</option><option value="medium">Medium, flashlight shadows</option><option value="high">High, colour grading and smooth edges</option><option value="ultra">Ultra, floor reflections and corner shading</option><option value="extreme">Extreme, for RTX 4070 and up</option>
     </select></label>
     {range('scale', `Resolution scale, ${Math.round(s.scale * 100)}%`, 0.5, 1)}
     <label className="name">Jumpscares<select id="scares" value={s.scares} onChange={e => change({ scares: e.target.value as Settings['scares'] })}>

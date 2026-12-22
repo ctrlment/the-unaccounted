@@ -5,7 +5,7 @@
 | Asset | Source | License | Preparation |
 | --- | --- | --- | --- |
 | Building, furniture, doors | `client/src/facility.ts`, `models.ts` | Project owner | Merged and quantised by `tools/build-level.ts` |
-| Baked light | `tools/bake.c`, 80 rays per point | Project owner | Lossless WebP and per corner values |
+| Baked light | `tools/bake.c` and `tools/gpu/bake.js`, 1,024 rays per point | Project owner | Lossless WebP and per corner values |
 | The Remnant, survivor, gloves | `tools/sculpt.py` | Project owner | Reduced to 42,000, 31,000, 8,000 and 6,000 triangles |
 | Scanned surfaces | [Poly Haven](https://polyhaven.com) and [ambientCG](https://ambientcg.com), 512 px copies from [CC0-Public-Domain-Textures](https://github.com/Papyszoo/CC0-Public-Domain-Textures) | CC0 | Kept in `assets/scans/`. Recolored, layered and stained by `tools/make_textures.py`, then KTX2 from `tools/pack-textures.sh`, WebP as the fallback |
 | Motion capture | [Carnegie Mellon Graphics Lab](http://mocap.cs.cmu.edu), BVH conversion by Bruce Hahne, from [meshula/cmu-mocap](https://github.com/meshula/cmu-mocap) | Free for all uses, no restrictions from either party | Clips 104_41, 105_24, 77_29, 16_55, 07_01, 35_20 and 136_09, cut to 17 strides and packed to 70 KB by `tools/motion.py` |

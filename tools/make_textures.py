@@ -456,5 +456,10 @@ def torch():
 for make in (wall, floor, ceiling, metal, wood, cloth, skin, decals, torch):
     make()
     print(make.__name__, flush=True)
+fine = Scan('grey_plaster_02')
+rough_ = Scan('damaged_concrete_floor')
+tilt = np.clip(fine.slope * 0.9 + rough_.slope * 0.5, -1, 1) * 0.5 + 0.5
+lum = np.clip((fine.color.mean(-1) - blur(fine.color.mean(-1), 24)) * 3 + (rough_.color.mean(-1) - blur(rough_.color.mean(-1), 24)) * 1.2 + 0.5, 0, 1)
+Image.fromarray((np.dstack([tilt, lum]) * 255).astype(np.uint8)).save(OUT / 'detail.webp', quality=90, method=6)
 for kind in ('normal', 'orm'):
     (OUT / f'skin-{kind}.webp').unlink()

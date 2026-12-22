@@ -21,3 +21,4 @@ Browser horror game. React, TypeScript, Three.js, Node, Socket.IO.
 - `docs/blueprints/003-public-server.md`: the live server and how updates reach it
 - `docs/blueprints/004-production-refinement.md`: baked light, skeletons, recorded sound, measurement
 - `docs/blueprints/005-scanned-materials-and-motion.md`: photo scans, motion capture, the gown
+- `docs/blueprints/006-pc-graphics.md`: Extreme graphics, reflections, light calculated on a graphics card

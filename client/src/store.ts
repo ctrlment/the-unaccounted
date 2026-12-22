@@ -10,7 +10,7 @@ export type Panel =
 export interface Prompt { label: string; kind: string; id?: number | string; hold?: boolean }
 
 export interface Settings {
-  sensitivity: number; volume: number; effects: number; ambience: number; music: number; stats: boolean; brightness: number; quality: 'low' | 'medium' | 'high' | 'ultra'
+  sensitivity: number; volume: number; effects: number; ambience: number; music: number; stats: boolean; brightness: number; quality: 'low' | 'medium' | 'high' | 'ultra' | 'extreme'
   fov: number; scale: number; binds: Record<string, string>
   flashes: boolean; scares: 'full' | 'reduced'; sway: boolean; subtitles: boolean
 }

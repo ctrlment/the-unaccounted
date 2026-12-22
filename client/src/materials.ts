@@ -63,7 +63,7 @@ export async function loadMaterials(renderer: THREE.WebGLRenderer, step: () => v
       t = await loadImage(`tex/${name}.webp`, color)
     }
     t.wrapS = t.wrapT = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping
-    t.anisotropy = 8
+    t.anisotropy = matchMedia('(pointer: coarse)').matches ? 4 : renderer.capabilities.getMaxAnisotropy()
     t.needsUpdate = true
     step()
     return t
@@ -77,6 +77,8 @@ export async function loadMaterials(renderer: THREE.WebGLRenderer, step: () => v
   step()
   ktx?.dispose()
   light.uMacro.value = sets.floor.orm
+  light.uDetail.value = await loadImage('tex/detail.webp', false)
+  light.uDetail.value.anisotropy = 8
 
   const pbr = (k: Pbr, mode: Mode) => lit(new THREE.MeshStandardMaterial({
     map: sets[k].map, normalMap: sets[k].normalMap, roughnessMap: sets[k].orm, metalnessMap: sets[k].orm, roughness: 1, metalness: 1, vertexColors: true
