@@ -28,6 +28,77 @@ export async function loadBody(name: string) {
   assets[name] = { geometry: g, bones, index: new Map(bones.map((b: { name: string }, i: number) => [b.name, i])) }
 }
 
+interface Clip { name: string; cycles: number; span: number[]; time: number[]; from: number }
+const motion = { steps: 32, width: 61, clips: [] as Clip[], data: new Int16Array(0) }
+
+export async function loadMotion() {
+  const { meta, data, from } = await unpack('models/motion.bin')
+  let at = 0
+  Object.assign(motion, { steps: meta.steps, width: meta.width, data: new Int16Array(data, from) })
+  motion.clips = meta.clips.map((c: Clip) => {
+    const clip = { ...c, from: at }
+    at += c.cycles * meta.steps
+    return clip
+  })
+}
+
+class Player {
+  readonly out = new Float32Array(61)
+  private readonly weight = new Map<string, number>()
+  private readonly cycle = new Map<string, number>()
+  private u = Math.random()
+
+  span(length: number) {
+    let span = 0, all = 0
+    for (const c of motion.clips) {
+      const w = this.weight.get(c.name) ?? 0
+      span += w * c.span[(this.cycle.get(c.name) ?? 0) % c.cycles]
+      all += w
+    }
+    return Math.max(0.2, (span / (all || 1)) * length)
+  }
+
+  advance(want: Record<string, number>, travelled: number, length: number, dt: number) {
+    let all = 0
+    for (const c of motion.clips) all += this.weight.get(c.name) ?? 0
+    for (const c of motion.clips) {
+      const goal = want[c.name] ?? 0
+      this.weight.set(c.name, all < 0.01 ? goal : damp(this.weight.get(c.name) ?? 0, goal, 6, dt))
+    }
+    this.u += travelled / this.span(length)
+    while (this.u >= 1 || this.u < 0) {
+      const way = this.u < 0 ? -1 : 1
+      this.u -= way
+      for (const c of motion.clips) this.cycle.set(c.name, ((this.cycle.get(c.name) ?? 0) + way + c.cycles) % c.cycles)
+    }
+    const { out } = this, { steps, width, data } = motion
+    out.fill(0)
+    let sum = 0
+    for (const c of motion.clips) {
+      const w = this.weight.get(c.name) ?? 0
+      if (w < 0.01) continue
+      sum += w
+      const f = (this.cycle.get(c.name) ?? 0) * steps + this.u * steps, i = Math.floor(f), k = f - i, n = c.cycles * steps
+      const a = (c.from + (i % n)) * width, b = (c.from + ((i + 1) % n)) * width
+      for (let j = 0; j < width; j++) {
+        if (j >= 3 && j < 23 && (j - 3) % 4 === 0) {
+          let ab = 0, ao = 0
+          for (let q = 0; q < 4; q++) { ab += data[a + j + q] * data[b + j + q]; ao += data[a + j + q] * out[j + q] }
+          const sb = ab < 0 ? -1 : 1, so = ao < 0 ? -1 : 1
+          for (let q = 0; q < 4; q++) out[j + q] += so * w * (data[a + j + q] * (1 - k) + sb * data[b + j + q] * k) / 8192
+          j += 3
+        } else out[j] += w * (data[a + j] * (1 - k) + data[b + j] * k) / 8192
+      }
+    }
+    if (sum) for (let j = 0; j < width; j++) out[j] /= sum
+  }
+
+  share(name: string) { return this.weight.get(name) ?? 0 }
+  quat(k: number, to: THREE.Quaternion) { return to.fromArray(this.out, 3 + k * 4).normalize() }
+  vec(side: number, k: number, to: THREE.Vector3) { return to.fromArray(this.out, 23 + side * 19 + k * 3) }
+  planted(side: number) { return this.out[23 + side * 19 + 18] > 0.5 }
+}
+
 const damp = (a: number, b: number, k: number, dt: number) => a + (b - a) * (1 - Math.exp(-k * dt))
 const basis = (dir: THREE.Vector3, pole: THREE.Vector3, out: THREE.Matrix4) => {
   const y = tmp.a.copy(dir).normalize()
@@ -56,13 +127,18 @@ export class Body {
   private readonly place: THREE.Vector3[]
   private readonly feet: Foot[]
   private readonly tall: boolean
-  private readonly s = { crouch: 0, down: 0, chase: 0, lean: 0, sway: 0, head: 0, headYaw: 0, tilt: 0, reach: 0, bob: 0, vx: 0, vz: 0, torch: 0, turn: 0 }
+  private readonly s = { crouch: 0, down: 0, chase: 0, lean: 0, sway: 0, head: 0, headYaw: 0, tilt: 0, reach: 0, bob: 0, vx: 0, vz: 0, torch: 0, turn: 0, act: 0, drive: 0 }
+  private readonly play = new Player()
+  private gait = 'zombie'
+  private readonly held = [false, false]
   private clock = Math.random() * 20
   private twitch = 0
   private yaw = 0
   private ready = false
   private lastX = 0
   private lastZ = 0
+  private seenX = 0
+  private seenZ = 0
 
   constructor(name: 'remnant' | 'person', material: THREE.Material) {
     this.asset = assets[name]
@@ -131,6 +207,8 @@ export class Body {
     this.point(b, c, end, side.clone(), restPole)
   }
 
+  spot(name: string) { return this.place[this.id(name)] }
+
   reset() { this.ready = false }
 
   update(dt: number, x: number, z: number, pose: Pose) {
@@ -140,7 +218,9 @@ export class Body {
     if (!this.ready || Math.hypot(x - this.lastX, z - this.lastZ) > 2) {
       this.ready = true
       this.yaw = pose.yaw
-      s.vx = s.vz = 0
+      s.vx = s.vz = s.act = 0
+      this.seenX = x
+      this.seenZ = z
       const c = Math.cos(pose.yaw), n = Math.sin(pose.yaw), w = big ? 0.11 : 0.105
       this.feet.forEach((f, i) => {
         const o = i ? -w : w
@@ -173,7 +253,45 @@ export class Body {
     const stride = (big ? 0.34 : 0.24) + speed * (big ? 0.13 : 0.1)
     const time = THREE.MathUtils.clamp((big ? 0.5 : 0.42) - speed * 0.055, 0.17, 0.5)
     const stuck = pose.down
-    this.feet.forEach((f, i) => {
+    const along = Math.hypot(x - this.seenX, z - this.seenZ)
+    this.seenX = x
+    this.seenZ = z
+    s.act = damp(s.act, !pose.down && speed > 0.22 && motion.clips.length ? 1 : 0, speed > 0.22 ? 9 : 5, dt)
+    const span = this.at('thighL').y - this.at('footL').y
+    let drive = 0, way = 1
+    if (speed > 0.22) {
+      const lx = s.vx * Math.cos(this.yaw) - s.vz * Math.sin(this.yaw), lz = s.vx * Math.sin(this.yaw) + s.vz * Math.cos(this.yaw)
+      drive = Math.atan2(-lx, -lz)
+      if (Math.abs(drive) > 1.9) {
+        drive -= Math.sign(drive) * Math.PI
+        way = -1
+      }
+      s.drive = damp(s.drive, drive, 9, dt)
+    }
+    if (big && Math.random() < dt * 0.12) this.gait = this.gait === 'zombie' ? 'hurt' : 'zombie'
+    const run = THREE.MathUtils.smoothstep(speed, 1.9, 3.4)
+    const pace = big ? 1 : 0.8
+    const want: Record<string, number> = big
+      ? s.chase > 0.4 ? { chase: THREE.MathUtils.smoothstep(speed, 1.2, 2.6), hurt: 1 - THREE.MathUtils.smoothstep(speed, 1.2, 2.6) } : pose.search ? { creep: 1 } : { [this.gait]: 1 }
+      : { crouch: s.crouch, walk: (1 - s.crouch) * (1 - run), run: (1 - s.crouch) * run }
+    this.play.advance(want, s.act > 0.02 ? Math.max(along, speed > 0.22 ? dt * 0.12 : 0) * way : 0, span * pace, dt)
+    const acted = s.act > 0.5
+    if (acted) this.feet.forEach((f, i) => {
+      const p = this.play.vec(i, 0, tmp.a).multiplyScalar(span * pace), c = Math.cos(this.yaw + s.drive), n = Math.sin(this.yaw + s.drive)
+      const gx = x + p.x * c + p.z * n, gz = z - p.x * n + p.z * c
+      const down = this.play.planted(i), far = Math.hypot(gx - f.x, gz - f.z)
+      if (down && !this.held[i] && s.act > 0.8) this.onStep?.(gx, gz)
+      const k = down && far < span * 0.3 ? 0.6 : 26
+      f.x = damp(f.x, gx, k, dt)
+      f.z = damp(f.z, gz, k, dt)
+      f.y = Math.max(0, p.y)
+      f.yaw = this.yaw + s.drive * 0.8
+      const aim = this.play.vec(i, 1, tmp.b)
+      f.tilt = damp(f.tilt, THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(aim.y, -1, 1)) + 0.27, -1, 0.5), 20, dt)
+      f.swing = false
+      this.held[i] = down
+    })
+    if (!acted) this.feet.forEach((f, i) => {
       const o = i ? -width : width
       const hx = x + cos * o, hz = z - sin * o
       const other = this.feet[1 - i]
@@ -234,16 +352,39 @@ export class Body {
     const lie = big ? 0.2 : 0.17
     hipPos.y += (lie - hipPos.y) * s.down
     hipPos.z += 0.45 * s.down
+    const act = s.act, heading = new THREE.Quaternion().setFromAxisAngle(tmp.a.set(0, 1, 0), s.drive), half = new THREE.Quaternion().setFromAxisAngle(tmp.a.set(0, 1, 0), s.drive * 0.55)
+    if (act > 0.01) {
+      const m = V().fromArray(this.play.out, 0).multiplyScalar(span).applyQuaternion(heading)
+      m.y += hipY - s.chase * (big ? 0.07 : 0)
+      const reach = Math.max(...this.feet.map((f, i) => {
+        const dx = f.x - x, dz = f.z - z, hx = dx * cos - dz * sin - m.x - (i ? -width : width), hz = dx * sin + dz * cos - m.z
+        return Math.hypot(hx, hz)
+      }))
+      m.y = Math.max(m.y - 0.1, Math.min(m.y, ankle + Math.sqrt(Math.max(0.05, span * span * 1.01 - reach * reach)) + (hipY - this.at('thighL').y) + Math.max(0, Math.min(0.12, -Math.min(this.feet[0].tilt, this.feet[1].tilt) * 0.12))))
+      hipPos.lerp(m, act)
+    }
     this.bones[hips].position.copy(hipPos)
     const swingFront = (b.z - a.z)
     const pitch = -(s.lean * 0.09 + s.crouch * 0.32 + s.chase * (big ? 0.42 : 0))
     tmp.r.setFromEuler(tmp.u.set(pitch * 0.45 * (1 - s.down) - s.down * 1.42, swingFront * 0.22 * (1 - s.down) + s.down * 0.4, (-s.sway * 1.1 + s.turn * 0.01) * (1 - s.down) + s.down * 0.5, 'YXZ'))
+    const lean = (k: number, a: number, q: THREE.Quaternion) => this.play.quat(k, q).premultiply(k ? new THREE.Quaternion().setFromAxisAngle(tmp.a.set(0, 1, 0), s.drive * 0.2) : half).premultiply(new THREE.Quaternion().setFromAxisAngle(tmp.a.set(1, 0, 0), a))
+    const q = new THREE.Quaternion()
+    const stoop = big ? s.chase * 0.34 + 0.1 : 0
+    if (act > 0.01) tmp.r.slerp(lean(0, -stoop * 0.3, q), act)
     this.world[hips].copy(tmp.r)
     this.bones[hips].quaternion.copy(tmp.r)
     this.place[hips].copy(hipPos)
     const up = 1 - s.down
     this.bend('spine', pitch * 0.5 * up + breathe * 0.012 + s.down * 0.12, -swingFront * 0.2 * up + this.twitch * 0.12, s.sway * 0.9 * up + this.twitch * 0.1)
     this.bend('chest', (pitch * 0.42 - (big ? 0.16 : 0)) * up + breathe * 0.02 + s.down * 0.2, -swingFront * 0.24 * up + s.turn * 0.025, s.sway * 0.7 * up - this.twitch * 0.08)
+    if (act > 0.01) {
+      const spine = this.world[this.id('spine')].clone().slerp(lean(1, -stoop * 0.6, q), act)
+      this.turn('spine', spine)
+      const mine = new THREE.Quaternion().setFromEuler(tmp.u.set(breathe * 0.02, this.twitch * 0.12, this.twitch * 0.1))
+      const upper = this.world[this.id('chest')].clone()
+      upper.slerp(lean(2, -stoop, q).multiply(mine), act)
+      this.turn('chest', upper)
+    }
     const breath = 1 + breathe * (big ? 0.022 : 0.012)
     this.bones[this.id('chest')].scale.set(breath, 1, breath)
 
@@ -256,9 +397,16 @@ export class Body {
     s.headYaw = damp(s.headYaw, THREE.MathUtils.clamp(yaw, -1.1, 1.1), big ? 3.2 : 9, dt)
     s.head = damp(s.head, THREE.MathUtils.clamp(nod, -0.7, 0.6), 7, dt)
     s.tilt = damp(s.tilt, pose.watch ? 0.62 : pose.listen ? -0.5 : 0, 2.2, dt)
-    const level = -pitch * 1.3 * up
-    this.bend('neck', level * 0.55 + s.head * 0.4 - s.down * 0.3, s.headYaw * 0.4, s.tilt * 0.4 + this.twitch * 0.4)
-    this.bend('head', level * 0.55 + s.head * 0.55 + (big ? 0.12 : 0) - s.down * 0.35, s.headYaw * 0.55 + this.twitch * 0.5, s.tilt * 0.75 + this.twitch * 0.7)
+    const facing = tmp.a.set(0, 0, -1).applyQuaternion(this.world[this.id('chest')])
+    const level = THREE.MathUtils.lerp(-pitch * 1.3 * up, -Math.asin(THREE.MathUtils.clamp(facing.y, -1, 1)) * 0.95, act)
+    const square = -Math.atan2(-facing.x, -facing.z) * act
+    this.bend('neck', level * 0.55 + s.head * 0.4 - s.down * 0.3, s.headYaw * 0.4 + square * 0.45, s.tilt * 0.4 + this.twitch * 0.4)
+    this.bend('head', level * 0.55 + s.head * 0.55 + (big ? 0.12 : 0) - s.down * 0.35, s.headYaw * 0.55 + square * 0.45 + this.twitch * 0.5, s.tilt * 0.75 + this.twitch * 0.7)
+
+    if (big && act > 0.01) {
+      const loll = this.play.quat(2, q).invert().multiply(this.play.quat(4, new THREE.Quaternion()))
+      this.turn('head', this.world[this.id('head')].clone().multiply(new THREE.Quaternion().slerp(loll, act * 0.55 * (1 - s.chase * 0.6))))
+    }
 
     const forward = V(0, 0, -1), back = V(0, 0, 1)
     ;[['L', a, this.feet[0], 1], ['R', b, this.feet[1], -1]].forEach(([n, p, f, side]) => {
@@ -268,7 +416,7 @@ export class Body {
       to.y += heel * 0.09
       to.z += -heel * 0.03
       if (s.down > 0.02) to.lerp(V(m * 0.12 - 0.05, m > 0 ? 0.13 : 0.24, 0.45 + 0.42 + (m > 0 ? 0.28 : 0.06)), s.down)
-      this.limb(`thigh${n}`, `shin${n}`, `foot${n}`, to, V(m * 0.12, 0.05 + s.down * 0.8, -1), forward)
+      this.limb(`thigh${n}`, `shin${n}`, `foot${n}`, to, V(m * 0.12, 0.05 + s.down * 0.8, -1).lerp(this.play.vec(m > 0 ? 0 : 1, 2, V()).applyQuaternion(heading).setY(0).multiplyScalar(0.6).add(V(m * 0.06, 0, -1).applyQuaternion(half)), act), forward)
       const fy = Math.atan2(Math.sin(foot.yaw - this.yaw), Math.cos(foot.yaw - this.yaw))
       this.turn(`foot${n}`, tmp.q.setFromEuler(tmp.u.set(foot.tilt * up - s.down * 1, fy + m * -0.12, 0, 'YXZ')))
     })
@@ -280,12 +428,20 @@ export class Body {
       const swing = THREE.MathUtils.clamp((opposite as number) * (big ? 0.5 : 0.62), -0.42, 0.42)
       const to = from.clone().add(V(m * (0.07 + s.crouch * 0.06), -long * (0.95 - Math.abs(swing) * 0.28 - s.lean * (big ? 0.02 : 0.2)), swing - 0.05 - s.lean * 0.13))
       const pole = V(m * 0.35, 0, 1)
+      if (act > 0.01) {
+        const k = m > 0 ? 0 : 1, l1 = this.at(`arm${n}`).distanceTo(this.at(`fore${n}`)), l2 = long - l1
+        const elbow = from.clone().addScaledVector(this.play.vec(k, 3, tmp.a), l1), hand = elbow.clone().addScaledVector(this.play.vec(k, 4, tmp.b), l2 * 0.99)
+        const line = hand.clone().sub(from).normalize(), out = elbow.sub(from)
+        out.addScaledVector(line, -out.dot(line))
+        to.lerp(hand, act * (1 - this.play.share('zombie') * 0.72))
+        if (out.length() > 0.02) pole.lerp(out.normalize(), act)
+      }
       if (big && s.chase > 0.02) {
-        const grab = V(m * (0.2 + Math.sin(t * 5.1 + m) * 0.05), 1.62 + Math.sin(t * 6.3 + m * 1.7) * 0.13 + (opposite as number) * 0.3, -0.98 + (opposite as number) * 0.55)
+        const grab = V(m * (0.2 + Math.sin(t * 5.1 + m) * 0.05), from.y - 0.12 + Math.sin(t * 6.3 + m * 1.7) * 0.13 + (opposite as number) * 0.25, from.z - 0.86 + (opposite as number) * 0.55)
         to.lerp(grab, s.chase)
         pole.set(m * 0.55, -0.8, 0.35)
       }
-      if (!big && m > 0 && s.torch > 0.02) to.lerp(V(0.17, 1.2 - s.crouch * 0.3 + s.head * 0.35, -0.42).add(V(0, breathe * 0.006 + s.bob * 0.4, 0)), s.torch * up)
+      if (!big && m > 0 && s.torch > 0.02) to.lerp(V(from.x - 0.04, from.y - 0.2 + s.head * 0.35, from.z - 0.42).add(V(0, breathe * 0.006 + s.bob * 0.4, 0)), s.torch * up)
       if (!big && m < 0 && s.reach > 0.02) to.lerp(V(-0.1, 1.15 - s.crouch * 0.4, -0.52), s.reach * up)
       if (s.down > 0.02) to.lerp(V(m * 0.2 + (m > 0 ? -0.1 : -0.12), m > 0 ? 0.07 : 0.17, m > 0 ? -0.62 : -0.05), s.down)
       this.limb(`arm${n}`, `fore${n}`, `hand${n}`, to, pole, back)
@@ -300,12 +456,12 @@ export class Body {
 
 export const shape = (name: string) => assets[name].geometry
 export const gloveMaterial = (m: Materials) => lit(new THREE.MeshStandardMaterial({ roughness: 0.8 }), 'glove', {
-  uSkin: { value: m.sets.cloth.map }, uSuit: { value: new THREE.Color(0.16, 0.15, 0.12) }, uGrain: { value: 5 }, uKind: { value: 1 }
+  uSkin: { value: m.sets.cloth.map }, uCloth: { value: m.sets.cloth.map }, uSuit: { value: new THREE.Color(0.16, 0.15, 0.12) }, uGrain: { value: 5 }, uKind: { value: 1 }
 })
 export const remnantMaterial = (m: Materials) => lit(new THREE.MeshStandardMaterial({ roughness: 0.5 }), 'body', {
-  uSkin: { value: m.skin }, uSuit: { value: new THREE.Color(0.42, 0.37, 0.345) }, uGrain: { value: 1.15 }, uKind: { value: 0 }
+  uSkin: { value: m.skin }, uCloth: { value: m.sets.cloth.map }, uSuit: { value: new THREE.Color(0.37, 0.335, 0.32) }, uGrain: { value: 1.15 }, uKind: { value: 0 }
 })
 export const suitMaterial = (m: Materials, color: number) => lit(new THREE.MeshStandardMaterial({ roughness: 0.8 }), 'body', {
-  uSkin: { value: m.sets.cloth.map }, uSuit: { value: new THREE.Color(color).multiplyScalar(0.8) }, uGrain: { value: 2.6 }, uKind: { value: 1 }
+  uSkin: { value: m.sets.cloth.map }, uCloth: { value: m.sets.cloth.map }, uSuit: { value: new THREE.Color(color).multiplyScalar(0.8) }, uGrain: { value: 2.6 }, uKind: { value: 1 }
 })
 export { light }

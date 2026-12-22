@@ -73,7 +73,7 @@ varying vec3 vBake;
 varying vec2 vLm;
 #endif
 #ifdef BODY
-uniform sampler2D uSkin;
+uniform sampler2D uSkin, uCloth;
 uniform vec3 uSuit;
 uniform float uGrain, uKind;
 varying vec3 vBind;
@@ -172,23 +172,30 @@ const bodyColor = `
     diffuseColor.rgb = s * uSuit;
     diffuseColor.rgb = mix(diffuseColor.rgb, s * vec3(.16, .12, .12), vMask.g * .78);
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.012, .006, .006), smoothstep(.35, .7, vMask.r));
+    if (vMask.a > .5) {
+      float weave = texture2D(uCloth, q.xy * 4.).g * w.z + texture2D(uCloth, q.zy * 4.).g * w.x + texture2D(uCloth, q.xz * 4.).g * w.y;
+      relief = weave * .35;
+      diffuseColor.rgb = mix(vec3(.17, .185, .165), vec3(.062, .044, .026), smoothstep(.2, .95, vMask.g * .7 + (texture2D(uMacro, vBind.xy * vec2(1.7, .5) + vBind.z).g - .3) * .9)) * (.45 + weave * .85);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.09, .012, .01), smoothstep(.6, .7, texture2D(uMacro, vBind.xy * .9 + vBind.z * .7 + .37).g * .75 + vMask.g * .3) * .7);
+    }
     diffuseColor.rgb *= mix(vec3(.3, .2, .19), vec3(1.), smoothstep(.1, .8, vMask.b));
   } else {
     float m = vMask.r * 4.;
     vec3 c = vMask.a > .5 ? uSuit * (.5 + s * .4) : m < .5 ? mix(uSuit, vec3(.07, .068, .055), .82) * (.45 + s * .9) : m < 1.5 ? vec3(.055, .046, .033) * (.45 + s) : m < 2.5 ? vec3(.026, .027, .026) : m < 3.5 ? vec3(.24, .145, .105) * (.75 + s * .35) : vec3(.4, .39, .36);
-    diffuseColor.rgb = mix(c, c * vec3(.42, .35, .26), vMask.g * .8) * mix(.35, 1., smoothstep(.1, .8, vMask.b));
+    float soil = texture2D(uMacro, vBind.xy * 1.3 + vBind.z).g;
+    diffuseColor.rgb = mix(c, c * vec3(.36, .29, .2), clamp(vMask.g * .8 + smoothstep(.45, .75, soil) * .55, 0., 1.)) * mix(.35, 1., smoothstep(.1, .8, vMask.b));
   }
 }
 `
 const bodyNormal = `
 {
   vec3 sx = dFdx(-vViewPosition), sy = dFdy(-vViewPosition);
-  float m = uKind < .5 ? .011 : vMask.a > .5 ? .0008 : vMask.r * 4. < 1.5 ? .0035 : .0008;
+  float m = uKind < .5 ? .011 : vMask.a > .5 ? .0008 : vMask.r * 4. < 1.5 ? .006 : .0008;
   vec2 dh = vec2(dFdx(relief), dFdy(relief)) * m;
   vec3 r1 = cross(sy, normal), r2 = cross(normal, sx);
   float det = dot(sx, r1);
   normal = normalize(abs(det) * normal - sign(det) * (dh.x * r1 + dh.y * r2));
-  roughnessFactor = uKind < .5 ? mix(.36, .62, relief) + smoothstep(.35, .7, vMask.r) * .3 : vMask.r * 4. > 1.5 && vMask.r * 4. < 2.5 ? .42 : vMask.r * 4. > 2.5 && vMask.r < .95 ? .6 : vMask.r > .95 ? .12 : vMask.a > .5 ? .38 : .88;
+  roughnessFactor = uKind < .5 && vMask.a > .5 ? .92 : uKind < .5 ? mix(.36, .62, relief) + smoothstep(.35, .7, vMask.r) * .3 : vMask.r * 4. > 1.5 && vMask.r * 4. < 2.5 ? .42 : vMask.r * 4. > 2.5 && vMask.r < .95 ? .6 : vMask.r > .95 ? .12 : vMask.a > .5 ? .38 : .88;
 }
 `
 

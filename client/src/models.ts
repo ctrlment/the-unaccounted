@@ -243,7 +243,8 @@ export class Person {
   update(dt: number, x: number, z: number, pose: Pose, light: boolean) {
     this.body.update(dt, x, z, pose)
     this.beam.visible = light && !pose.down
-    this.beam.position.y = pose.crouch ? 0.9 : 1.2
+    const hand = this.body.spot('handL')
+    this.beam.position.set(hand.x, hand.y - 0.03 + Math.sin(pose.pitch) * 2.55, hand.z - Math.cos(pose.pitch) * 2.55)
     this.beam.rotation.x = Math.PI / 2 + pose.pitch
     this.label.position.y = pose.down ? 0.7 : pose.crouch ? 1.65 : 2.02
   }

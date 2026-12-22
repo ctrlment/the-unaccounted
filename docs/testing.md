@@ -7,6 +7,7 @@ Stop any running copy first. Set `CHROME_PATH` if Playwright's own browser is no
 | `npm test` | Rules, 300 solvable seeds, a two player match, a six player match on a bad connection |
 | `npm run build` with `VITE_TEST=1`, then `npm run test:browser` | A full match in separate browsers, one phone sized |
 | Same build, then `npm run test:audio` | Sound starts after a click, left and right, distance, walls, echo, every recording |
+| Same build, then `npm run test:motion` | Pictures of every gait in `shots/motion.png`, and how far planted feet slide |
 | Same build, then `npm run photos` | Photos and measurements from fixed cameras |
 
 `VITE_TEST=1` exposes a test handle on the page. Never release a build made with it.

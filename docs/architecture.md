@@ -45,4 +45,5 @@ The level is prepared ahead of time. After editing `shared/map.ts`, `facility.ts
 | --- | --- |
 | Building or furniture | `npm run assets:level` |
 | Characters or gloves | `npm run assets:characters` (Python with numpy, scikit-image, fast-simplification) |
-| Images in `client/public/tex/` | `npm run assets:textures` (needs `toktx` from KTX-Software) |
+| Files in `assets/scans/` or `tools/make_textures.py` | `npm run assets:materials` (needs `toktx` from KTX-Software) |
+| Motion capture | `python3 tools/motion.py <folder of BVH files> client/public/models/motion.bin` |

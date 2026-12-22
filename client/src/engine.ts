@@ -16,7 +16,7 @@ import {
   Person, adopt, buildChair, buildDoor, buildFixtures, buildHand, buildItem, buildPalm, buildPanes, buildTank, newMannequin, newRemnant
 } from './models'
 import { Perf } from './perf'
-import { Body, Pose, loadBody, rest } from './rig'
+import { Body, Pose, loadBody, loadMotion, rest } from './rig'
 import { Post } from './post'
 import { isSolo, leave, onEvent, send, snaps } from './net'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
@@ -138,7 +138,7 @@ export class Engine {
       }
       const [level, camera, cup] = await Promise.all([
         loadLevel(materials).then(l => (step(), l)), prop('AntiqueCamera'), prop('DiffuseTransmissionTeacup'),
-        loadBody('remnant').then(step), loadBody('person'), loadBody('grip'), loadBody('open').then(step)
+        loadBody('remnant').then(step), loadBody('person'), loadBody('grip'), loadMotion(), loadBody('open').then(step)
       ])
       return new Engine(canvas, renderer, materials, level, camera, cup)
     } catch (error) {

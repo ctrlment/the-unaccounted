@@ -1,6 +1,6 @@
 {
   "name": "the-unaccounted",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -16,7 +16,10 @@
     "photos": "node tests/shots.mjs . shots/after high",
     "assets:characters": "python3 tools/sculpt.py",
     "assets:level": "tsx tools/build-level.ts client/public/level 80",
-    "assets:textures": "sh tools/pack-textures.sh"
+    "assets:textures": "sh tools/pack-textures.sh",
+    "assets:materials": "python3 tools/make_textures.py && sh tools/pack-textures.sh",
+    "assets:motion": "python3 tools/motion.py",
+    "test:motion": "node tests/motion.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",

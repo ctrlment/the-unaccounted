@@ -10,7 +10,8 @@
 - The Remnant, controlled by the computer or by a player
 - Horror director: tracks separation, darkness, hiding, noise from running and recent scares. Eighteen events with irregular gaps. It remembers which ones worked on each player
 - Baked light and bounce for every room. Materials with color, normal, roughness, metal and occlusion maps, compressed for the graphics card. Decals, flashlight shadows, patterned beam that adjusts to distance, dust
-- Skeletal survivor and Remnant with planted feet, reaching arms and breathing. Gloved first person hands
+- Surfaces built from photo scans
+- Survivor and Remnant move with motion capture: shuffle, limp, creep, sprint, walk, run and crouch. Planted feet, reaching arms and breathing. Gloved first person hands
 - 31 kinds of recorded sound with direction, distance, walls and echo. Separate effects, ambience and music volumes
 - High adds color grading and smooth edges. Ultra adds ambient occlusion
 - Momentum, crouching, leaning, stamina, footsteps for tile, wet floor and metal
@@ -23,7 +24,7 @@
 
 - Proximity voice chat
 - Fear meter and hallucination system, Rapier physics objects, picking up and turning objects, jumping, barricades, dragging teammates, monster cutting power or crawling on ceilings
-- Surface streaming, WebGPU, level of detail models, scanned materials, motion capture
+- Surface streaming, WebGPU, level of detail models
 - The other four maps, more equipment, puzzles and modes, hidden rooms, progression, achievements, database, The Other Side, character customization
 - Many matches at once on one server, hiding distant positions from clients, installable PWA
 

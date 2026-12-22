@@ -7,6 +7,7 @@ from PIL import Image, ImageDraw, ImageFont
 from scipy.spatial import cKDTree
 
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else 'client/public/tex')
+SCANS = Path(sys.argv[2] if len(sys.argv) > 2 else 'assets/scans')
 OUT.mkdir(parents=True, exist_ok=True)
 rng = np.random.default_rng(1998)
 
@@ -53,15 +54,73 @@ def tone(c):
 
 
 def mix(a, b, t):
-    return a + (b - a) * (t[..., None] if t.ndim == 2 else t)
+    return a + (b - a) * (t[..., None] if np.ndim(t) == 2 and np.ndim(a) != 2 else t)
 
 
-def store(name, color, height, rough, metal, strength, size=None, occlude=6):
+class Scan:
+    def __init__(self, name, size=512, turn=0, mirror=False, roll=(0, 0)):
+        def read(kind, gray=True):
+            f = SCANS / f'{name}-{kind}.png'
+            if not f.exists():
+                return None
+            im = Image.open(f).convert('L' if gray else 'RGB')
+            a = np.asarray(im, np.float32) / 255
+            a = np.roll(np.rot90(a[:, ::-1] if mirror else a, turn), roll, (0, 1))
+            if a.shape[0] != size:
+                p = 16
+                a = np.pad(a, ((p, p), (p, p)) + (() if gray else ((0, 0),)), mode='wrap')
+                k = size / 512
+                a = cv2.warpAffine(a, np.float32([[k, 0, (0.5 - p) * k - 0.5 + 0 * k], [0, k, (0.5 - p) * k - 0.5]]), (size, size), flags=cv2.INTER_CUBIC)
+            return np.clip(a, 0, 1)
+        self.color = read('Color', False)
+        n = read('NormalGL', False)
+        self.slope = np.zeros((size, size, 2), np.float32)
+        if n is not None:
+            n = n * 2 - 1
+            xy = n[..., :2] / np.maximum(n[..., 2:], 0.25)
+            if mirror:
+                xy = xy * [-1, 1]
+            for _ in range(turn % 4):
+                xy = np.stack([-xy[..., 1], xy[..., 0]], -1)
+            self.slope = xy.astype(np.float32)
+        full = np.ones((size, size), np.float32)
+        pick = lambda v, d: full * d if v is None else v
+        self.rough = pick(read('Roughness'), 0.7)
+        self.height = pick(read('Displacement'), 0.5)
+        self.metal = pick(read('Metalness'), 0.0)
+        self.ao = pick(read('AmbientOcclusion'), 1.0)
+
+    def fill(self, h, w):
+        n = self.rough.shape[0]
+        reps = (-(-h // n), -(-w // n))
+        for k in ('color', 'slope', 'rough', 'height', 'metal', 'ao'):
+            a = getattr(self, k)
+            setattr(self, k, np.tile(a, reps + (1,) * (a.ndim - 2))[:h, :w])
+        return self
+
+    def blend(self, other, t):
+        for k in ('color', 'slope', 'rough', 'height', 'metal', 'ao'):
+            setattr(self, k, mix(getattr(self, k), getattr(other, k), t))
+        return self
+
+
+def gray(a, amount):
+    return mix(a, np.repeat(a.mean(-1, keepdims=True), 3, -1), np.float32(amount))
+
+
+def settle(color, mean, contrast=1.0):
+    m = color.reshape(-1, 3).mean(0)
+    return np.clip((color - m) * contrast * (np.mean(mean) / np.mean(m)) ** 0.5 + mean, 0, 1)
+
+
+def store(name, color, height, rough, metal, strength, size=None, occlude=6, slope=None, ao=None):
     dy = (np.roll(height, -1, 0) - np.roll(height, 1, 0)) * strength
     dx = (np.roll(height, -1, 1) - np.roll(height, 1, 1)) * strength
+    if slope is not None:
+        dx, dy = dx - slope[..., 0], dy + slope[..., 1]
     n = np.stack([-dx, dy, np.ones_like(dx)], -1)
     n /= np.linalg.norm(n, axis=-1, keepdims=True)
-    ao = np.clip(1 - (blur(height, occlude) - height) * 2.4, 0.25, 1)
+    ao = np.clip(1 - (blur(height, occlude) - height) * 2.4, 0.25, 1) * (1 if ao is None else ao)
     orm = np.stack([ao, np.clip(rough, 0.04, 1), np.broadcast_to(metal, rough.shape)], -1)
     for kind, data in (('color', np.clip(color, 0, 1) * (0.55 + 0.45 * ao[..., None])), ('normal', n * 0.5 + 0.5), ('orm', orm)):
         im = Image.fromarray((np.clip(data, 0, 1) * 255).astype(np.uint8))
@@ -72,168 +131,190 @@ def store(name, color, height, rough, metal, strength, size=None, occlude=6):
 
 def wall():
     h, w = 1024, 2048
+    n = 683
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     big, mid, fine = spread(noise(h, w, 1.7)), spread(noise(h, w, 1.15)), spread(noise(h, w, 0.6))
-    split = h - 8 * 51.2 - 10
-    peel = level(spread(noise(h, w, 1.45)) * 0.75 + mid * 0.25 + (1 - np.abs(yy / split - 0.15)) * 0.05, 0.7, 0.715)
-    crack = cracks(h, w, 60, 2.2) * (big > 0.45)
-    paint = mix(tone('#a3a48c'), tone('#8c9079'), mid) * (0.86 + 0.2 * fine[..., None])
-    under = mix(tone('#7f786a'), tone('#a19784'), fine)
-    lip = np.clip(blur(peel, 3) - peel * 0.9, 0, 1) * (peel < 0.5)
-    color = mix(paint, under, peel) * (1 - lip[..., None] * 0.35)
-    height = 0.6 + mid * 0.05 + fine * 0.03 - peel * 0.11 + lip * 0.1 - crack * 0.22
-    color *= 1 - crack[..., None] * 0.6
-    rough = 0.62 + fine * 0.15 + peel * 0.2
-    s = 51.2
-    ty, tx = np.floor((yy - split) / s), np.floor(xx / s)
-    ly, lx = ((yy - split) % s) / s, (xx % s) / s
-    edge = np.minimum(np.minimum(lx, 1 - lx), np.minimum(ly, 1 - ly))
-    face = level(edge, 0.025, 0.07)
-    vary = rng.random((10, 41))
-    pick = vary[np.clip(ty, 0, 9).astype(int), np.clip(tx, 0, 40).astype(int)]
-    tilt = rng.normal(0, 0.03, (10, 41, 2)).astype(np.float32)[np.clip(ty, 0, 9).astype(int), np.clip(tx, 0, 40).astype(int)]
-    gone = pick > 0.972
-    chip = level(noise(h, w, 0.9), 0.66, 0.68) * (edge < 0.16)
-    tile = mix(tone('#5f7464'), tone('#758777'), (pick * 0.7 + mid * 0.3).astype(np.float32))
-    tile = mix(tile, tone('#2f3f38')[None, None], (ty == 0).astype(np.float32) * 0.8)
-    craze = cracks(h, w, 900, 1.3) * (pick < 0.3)
-    tile *= 1 - craze[..., None] * 0.25
-    grout = mix(tone('#4a463b'), tone('#2e2b24'), mid)
-    tc = mix(grout, tile, face * (1 - chip))
-    tc = np.where(gone[..., None], mix(tone('#57503f'), tone('#6f6754'), fine), tc)
-    th = np.where(gone, 0.34 + fine * 0.12, 0.42 + face * 0.2 * (1 - chip) + (lx - 0.5) * tilt[..., 0] + (ly - 0.5) * tilt[..., 1])
-    tr = np.where(gone, 0.92, np.where((face > 0.5) & (chip < 0.5), 0.2 + mid * 0.22, 0.9))
-    low = yy > split
-    color, height, rough = np.where(low[..., None], tc, color), np.where(low, th, height), np.where(low, tr, rough)
-    rail = (yy > split - 12) & (yy < split)
-    color[rail] = tone('#39443c')
+    s = w / 36
+    split = int(h - 7 * s - 10)
+    a = Scan('PaintedPlaster011', n).fill(h, w)
+    b = Scan('PaintedPlaster011', n, mirror=True, roll=(190, 260)).fill(h, w)
+    a.blend(b, level(spread(noise(h, w, 1.8)), 0.42, 0.58))
+    calm = Scan('PaintedPlaster015', n, roll=(90, 40)).fill(h, w)
+    calm.color = calm.color * tone('#a9b08e') * 1.35
+    a.blend(calm, level(spread(noise(h, w, 1.9)), 0.52, 0.68) * 0.85)
+    worn = Scan('PaintedPlaster014', n, roll=(20, 300)).fill(h, w)
+    plaster = level(worn.color[..., 0] - worn.color[..., 2], 0.06, 0.13)
+    where = level(spread(noise(h, w, 1.75)) + (mid - 0.5) * 0.15, 0.66, 0.72)
+    hole = where * np.maximum(plaster, level(where, 0.98, 1) * 0.0)
+    a.blend(worn, hole)
+    color, slope, rough, height, ao = settle(gray(a.color, 0.38), tone('#8f917c'), 1.15), a.slope * 1.0, a.rough, 0.6 + (a.height - 0.5) * 0.1 - hole * 0.05, a.ao
+
+    y0 = h - 7 * s
+    rows = np.zeros((h, w), np.float32)
+    parts = [Scan('Tiles133C', n), Scan('Tiles133D', n), Scan('Tiles133C', n, turn=2)]
+    tiles = Scan('Tiles133C', n).fill(h, w)
+    for k in ('color', 'slope', 'rough', 'height', 'ao'):
+        strip = np.concatenate([getattr(p, k) for p in parts], 1)[:, :w]
+        pad = np.zeros((h,) + strip.shape[1:], np.float32)
+        top = int(round(y0))
+        pad[top:] = strip[:h - top]
+        setattr(tiles, k, pad)
+    glazed = level(tiles.color[..., 2], 0.5, 0.62)
+    ty = np.floor((yy - y0) / s)
+    ix, iy = np.floor(xx / s).astype(int), np.clip(ty, 0, 9).astype(int)
+    vary = rng.random((10, 37)).astype(np.float32)[iy, np.clip(ix, 0, 36)]
+    glaze = mix(tone('#75826f'), tone('#8d9780'), vary)
+    glaze = np.where((ty == 0)[..., None], tone('#454f45'), glaze)
+    tc = mix(gray(tiles.color, 0.3) * tone('#d8cfb8'), tiles.color * glaze * 1.12, glazed)
+    low = yy >= y0
+    color, slope = np.where(low[..., None], tc, color), np.where(low[..., None], tiles.slope, slope)
+    rough = np.where(low, np.clip(tiles.rough + 0.06, 0.12, 1), rough)
+    height = np.where(low, 0.5 + (tiles.height - 0.5) * 0.12, height)
+    ao = np.where(low, tiles.ao, ao)
+    rail = (yy > split - 12) & (yy < y0)
+    color[rail] = (tone('#39443c') * (0.8 + 0.4 * fine[..., None]))[rail]
+    slope[rail] = 0
     height = np.where(rail, 0.78, height)
     streaks = np.zeros((h, w), np.float32)
-    for _ in range(46):
-        x, y, l, t = rng.integers(0, w), rng.integers(0, int(h * 0.55)), rng.integers(120, 620), rng.uniform(2, 11)
+    for _ in range(34):
+        x, y, l, t = rng.integers(0, w), rng.integers(0, int(h * 0.55)), rng.integers(120, 620), rng.uniform(2, 9)
         path = (x + np.cumsum(rng.normal(0, 0.25, l))) % w
         for i in range(l):
             if y + i < h:
-                a = int(path[i] - t), int(path[i] + t)
-                streaks[y + i, max(0, a[0]):a[1]] += (1 - i / l) * 0.55
-    streaks = np.clip(blur(streaks, 1.6), 0, 1) * (0.4 + 0.6 * mid)
-    color = mix(color, tone('#3a2c19')[None, None], streaks * 0.7)
-    damp = level(big + yy / h * 0.25, 0.72, 1.1)
-    color = mix(color, tone('#2f2c1e')[None, None], damp * 0.65)
-    foot = level(yy, h * 0.88, h) ** 2
-    color = mix(color, tone('#1b1812')[None, None], foot * 0.7)
-    roof = level(-yy, -h * 0.07, 0)
-    color = mix(color, tone('#24221b')[None, None], roof * 0.55)
-    rough = np.clip(rough + foot * 0.4 + streaks * 0.15 - damp * 0.12, 0.1, 1)
-    store('wall', color, height, rough, 0.0, 26, (1024, 512))
+                e = int(path[i] - t), int(path[i] + t)
+                streaks[y + i, max(0, e[0]):e[1]] += (1 - i / l) * 0.5
+    streaks = np.clip(blur(streaks, 1.6), 0, 1) * (0.3 + 0.7 * mid)
+    color = mix(color, color * tone('#6b5236'), streaks * 0.8)
+    grime = Scan('SurfaceImperfections008', n).fill(h, w).color.mean(-1)
+    damp = level(big + yy / h * 0.2 + grime * 0.25, 0.86, 1.35)
+    color = mix(color, color * tone('#5c5238'), damp * 0.8)
+    foot = level(yy, h * 0.86, h) ** 2 * (0.6 + grime * 0.6)
+    color = mix(color, color * tone('#4a3f2c'), np.clip(foot, 0, 1) * 0.9)
+    roof = level(-yy, -h * 0.08, 0)
+    color = mix(color, color * tone('#6a6350'), roof * 0.7)
+    rough = np.clip(rough + foot * 0.35 + streaks * 0.1 - damp * 0.1, 0.1, 1)
+    store('wall', color, height, rough, 0.0, 22, slope=slope, ao=0.35 + 0.65 * ao)
 
 
 def floor():
     n = 2048
+    s = 128
     yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
     big, mid, fine = spread(noise(n, n, 1.7)), spread(noise(n, n, 1.1)), spread(noise(n, n, 0.55))
-    s = n / 14
-    ix, iy = np.floor(xx / s).astype(int), np.floor(yy / s).astype(int)
+    src = Scan('floor_tiles_06')
+    tone_ = src.color.mean(-1)
+    fall = [np.abs(np.diff(tone_, axis=k, append=np.take(tone_, [0], k))).mean(1 - k) for k in (0, 1)]
+    oy, ox = [int(np.argmax([f[(np.arange(4) * 128 + o) % 512].sum() for o in range(128)])) + 1 for f in fall]
+    cells = {0: [], 1: []}
+    shifted = {k: np.roll(getattr(src, k), (-oy, -ox), (0, 1)) for k in ('color', 'slope', 'rough', 'height', 'ao')}
+    for i in range(4):
+        for j in range(4):
+            box = (slice(i * s, i * s + s), slice(j * s, j * s + s))
+            cells[(i + j) % 2].append({k: v[box] for k, v in shifted.items()})
+    if np.mean([c['color'].mean() for c in cells[0]]) < np.mean([c['color'].mean() for c in cells[1]]):
+        cells = {0: cells[1], 1: cells[0]}
+    out = {k: np.zeros((n, n) + v.shape[2:], np.float32) for k, v in shifted.items()}
+    vary = np.zeros((n, n), np.float32)
+    for i in range(16):
+        for j in range(16):
+            c, q = cells[(i + j) % 2][rng.integers(8)], int(rng.integers(4))
+            box = (slice(i * s, i * s + s), slice(j * s, j * s + s))
+            for k, v in c.items():
+                v = np.rot90(v, q)
+                if k == 'slope':
+                    for _ in range(q):
+                        v = np.stack([-v[..., 1], v[..., 0]], -1)
+                    v = v + rng.normal(0, 0.012, 2)
+                out[k][box] = v
+            vary[box] = rng.random()
+    parity = (np.floor(xx / s) + np.floor(yy / s)) % 2
     lx, ly = (xx % s) / s, (yy % s) / s
     edge = np.minimum(np.minimum(lx, 1 - lx), np.minimum(ly, 1 - ly))
-    v = rng.random((14, 14)).astype(np.float32)[iy, ix]
-    tilt = rng.normal(0, 0.025, (14, 14, 2)).astype(np.float32)[iy, ix]
-    face = level(edge, 0.006, 0.018)
-    base = np.where(((ix + iy) % 2)[..., None], tone('#6b6656'), tone('#373a33'))
-    base = base * (0.82 + v[..., None] * 0.3)
-    fleck = level(noise(n, n, 0.35), 0.62, 0.66)
-    base = mix(base, base * 1.35, fleck * 0.5)
-    wear = level(big * 0.7 + fine * 0.3, 0.52, 0.8)
-    base = mix(base, tone('#807867')[None, None], wear * 0.32)
-    gone = level(np.where(v > 0.975, 1.0, 0.0) + level(edge, 0.12, 0) * level(mid, 0.72, 0.76), 0.4, 0.6)
-    cement = mix(tone('#4c463a'), tone('#6a6353'), mid) * (0.8 + fine[..., None] * 0.35)
-    color = mix(mix(tone('#17150f')[None, None], base, face), cement, gone)
-    scratch = np.zeros((n, n), np.float32)
-    for _ in range(420):
-        x, y, a, l = rng.integers(0, n), rng.integers(0, n), rng.normal(0.4, 0.8), rng.integers(30, 330)
-        cv2.line(scratch, (int(x), int(y)), (int(x + np.cos(a) * l), int(y + np.sin(a) * l)), float(rng.uniform(0.2, 0.8)), 1, cv2.LINE_AA)
-    color = mix(color, tone('#a29a84')[None, None], scratch * 0.28)
-    dirt = level(mid * 0.55 + big * 0.45, 0.45, 0.85)
-    color = mix(color, tone('#1f1b12')[None, None], dirt * 0.55)
-    height = 0.55 + face * 0.05 + (lx - 0.5) * tilt[..., 0] + (ly - 0.5) * tilt[..., 1] - gone * 0.09 + fine * 0.014 - scratch * 0.012
-    rough = 0.38 + fine * 0.14 + dirt * 0.32 + gone * 0.25 + scratch * 0.15
-    wet = level(spread(noise(n, n, 1.9)), 0.76, 0.84) * (1 - gone * 0.5)
-    rough = rough * (1 - wet) + 0.17 * wet
-    color *= 1 - wet[..., None] * 0.42
+    seam = 1 - level(edge, 0.004, 0.014)
+    color = gray(out['color'], 0.55) * np.where(parity[..., None], tone('#a7a890') * 0.92, tone('#e6dcbe')) * (0.88 + vary[..., None] * 0.24)
+    color = mix(color, color * tone('#3a3427'), seam * 0.9)
+    under = Scan('damaged_concrete_floor', 1024).fill(n, n)
+    gone = level(np.where(vary > 0.965, 1.0, 0.0) + level(edge, 0.13, 0) * level(mid, 0.74, 0.78), 0.4, 0.6)
+    color = mix(color, gray(under.color, 0.3) * 1.25, gone)
+    slope = mix(out['slope'], under.slope, gone)
+    rough = mix(out['rough'], under.rough, gone)
+    grime = Scan('SurfaceImperfections014', 1024).fill(n, n).color.mean(-1)
+    dirt = level(mid * 0.4 + big * 0.4 + spread(grime) * 0.35, 0.5, 0.95)
+    color = mix(color, color * tone('#5a4c36'), dirt * 0.9)
+    height = 0.55 - gone * 0.07 - seam * 0.03 + fine * 0.004
+    rough = np.clip(rough * 0.75 + 0.08 + dirt * 0.25, 0.2, 1)
+    wet = level(spread(noise(n, n, 1.9)), 0.78, 0.85) * (1 - gone * 0.5)
+    rough = rough * (1 - wet) + 0.13 * wet
+    color = color * (1 - wet[..., None] * 0.4)
+    slope = slope * (1 - wet[..., None] * 0.85)
     height = height * (1 - wet * 0.85) + 0.55 * wet * 0.85
-    store('floor', color, height, rough, 0.0, 30, (1024, 1024))
+    store('floor', color, height, rough, 0.0, 26, (1024, 1024), slope=slope, ao=0.3 + 0.7 * out['ao'])
 
 
 def ceiling():
     n = 1024
+    s = n / 5
     yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
     big, mid, fine = spread(noise(n, n, 1.7)), spread(noise(n, n, 1.1)), spread(noise(n, n, 0.5))
-    s = n / 5
+    src = Scan('OfficeCeiling001', int(round(n * 6 / 5)))
+    m = src.rough.shape[0]
+    a = {k: getattr(src, k)[:n, :n] for k in ('color', 'slope', 'rough', 'height', 'ao')}
     ix, iy = np.floor(xx / s).astype(int), np.floor(yy / s).astype(int)
     lx, ly = (xx % s) / s, (yy % s) / s
-    edge = np.minimum(np.minimum(lx, 1 - lx), np.minimum(ly, 1 - ly))
     v = rng.random((5, 5)).astype(np.float32)[iy, ix]
-    bar = 1 - level(edge, 0.02, 0.028)
     pits = level(noise(n, n, 0.25), 0.7, 0.75)
-    color = mix(tone('#8d8874'), tone('#a19c88'), v) * (1 - pits[..., None] * 0.45)
+    old = Scan('grey_plaster_02', n)
+    color = gray(a['color'], 0.4) * mix(tone('#8f8a75'), tone('#aaa48e'), v) * (1 - pits[..., None] * 0.3)
+    color *= 0.82 + 0.36 * spread(old.color.mean(-1))[..., None]
     ring = level(big, 0.62, 0.66) * (1 - level(big, 0.66, 0.8) * 0.5)
-    color = mix(color, tone('#5a4426')[None, None], ring * 0.62)
-    color = mix(color, tone('#070706')[None, None], (v >= v.max()).astype(np.float32))
-    color = mix(color, tone('#77786c')[None, None], bar)
-    height = 0.5 - pits * 0.08 + bar * 0.15 - (v >= v.max()) * 0.3 + ((lx - 0.5) ** 2 + (ly - 0.5) ** 2) * 0.2 * (v > 0.6)
-    store('ceiling', color, height, 0.9 - bar * 0.4 - fine * 0.05, 0.0, 16)
+    color = mix(color, color * tone('#8a5f2c') * 1.1, ring * 0.85)
+    hole = (v >= v.max()).astype(np.float32)
+    edge = np.minimum(np.minimum(lx, 1 - lx), np.minimum(ly, 1 - ly))
+    bar, gap = 1 - level(edge, 0.017, 0.022), (1 - level(edge, 0.022, 0.05)) * 0.5
+    color = mix(color, tone('#070706')[None, None], hole)
+    color = mix(color * (1 - gap[..., None]), tone('#7d7c6e') * (0.8 + 0.4 * fine[..., None]), bar)
+    height = 0.5 - pits * 0.05 - hole * 0.3 + bar * 0.12 + ((lx - 0.5) ** 2 + (ly - 0.5) ** 2) * 0.2 * (v > 0.6)
+    store('ceiling', color, height, np.clip(a['rough'], 0.6, 1), 0.0, 16, slope=a['slope'] * (1 - hole[..., None]), ao=a['ao'])
 
 
 def metal():
     n = 1024
-    big, mid, fine = spread(noise(n, n, 1.6)), spread(noise(n, n, 1.0)), spread(noise(n, n, 0.45))
-    drag = spread(noise(n, n, 0.9, (1.0, 0.06)))
-    chip = level(big * 0.55 + mid * 0.45, 0.72, 0.735)
-    rim = np.clip(blur(chip, 4) - chip, 0, 1)
-    paint = np.ones((n, n, 3), np.float32) * 0.72 * (0.9 + mid[..., None] * 0.16)
-    rust = mix(tone('#3c2113'), tone('#8a4b22'), fine)
-    steel = mix(tone('#5c5a55'), tone('#8a8780'), drag)
-    bare = mix(steel, rust, level(mid + fine * 0.4, 0.75, 1.05))
-    color = mix(paint, bare, chip)
-    color = mix(color, tone('#5a3a22')[None, None], rim * 0.75)
-    scratch = level(drag, 0.8, 0.86) * level(noise(n, n, 1.3), 0.5, 0.6)
-    color = mix(color, tone('#a5a297')[None, None], scratch * 0.35)
-    color = mix(color, tone('#2b2519')[None, None], level(big, 0.1, 0.95) * 0.3)
-    height = 0.6 - chip * 0.09 + rim * 0.03 + fine * chip * 0.07 - scratch * 0.02 + mid * 0.02
-    store('metal', color, height, 0.4 + fine * 0.14 + chip * 0.3 - scratch * 0.12, np.clip(chip * 0.6 + scratch * 0.6, 0, 1), 20, (512, 512))
+    big, mid = spread(noise(n, n, 1.6)), spread(noise(n, n, 1.0))
+    a = Scan('green_metal_rust').fill(n, n)
+    a.blend(Scan('green_metal_rust', turn=1, roll=(140, 60)).fill(n, n), level(spread(noise(n, n, 1.7)), 0.45, 0.55))
+    marks = level(a.color[..., 0] - a.color[..., 1] * 0.9, 0.0, 0.12)
+    a.color = mix(settle(gray(a.color, 1), np.full(3, 0.74, np.float32), 1.9), np.broadcast_to(tone('#7a4a2a'), (n, n, 3)) * (0.7 + 0.6 * mid[..., None]), marks * 0.85)
+    a.metal = a.metal * 0
+    worn = Scan('PaintedMetal012').fill(n, n)
+    worn.color = worn.color * 0.84
+    a.blend(worn, level(spread(noise(n, n, 1.75)) + (mid - 0.5) * 0.1, 0.7, 0.76))
+    paint = level(a.color.min(-1), 0.4, 0.6)
+    color = mix(a.color, gray(a.color, 0.5), paint)
+    color = mix(color, color * tone('#8d7a5e'), level(big * 0.7 + mid * 0.3, 0.5, 1) * 0.6)
+    store('metal', color, np.full((n, n), 0.5, np.float32), np.clip(a.rough * 0.85 + 0.05, 0.3, 1), a.metal * 0.35, 0, slope=a.slope * 1.1, ao=0.4 + 0.6 * a.ao)
 
 
 def wood():
     n = 1024
-    warp = (noise(n, n, 1.7) - 0.5) * 110
     yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
-    plank = np.floor(yy / 256)
-    rings = np.sin((yy + warp + plank * 77) * 0.115 + np.sin(xx * 2 * np.pi / n) * 2.2) * 0.5 + 0.5
-    grain = spread(noise(n, n, 0.75, (0.05, 1.0)).T.T)
-    grain = spread(noise(n, n, 0.7, (0.03, 1.0)))
-    if np.abs(np.diff(grain, axis=0)).mean() < np.abs(np.diff(grain, axis=1)).mean():
-        grain = grain.T
-    fine, mid = spread(noise(n, n, 0.5)), spread(noise(n, n, 1.2))
-    color = mix(tone('#7a5c3c'), tone('#a98259'), rings * 0.5 + grain * 0.5)
-    color *= 0.88 + 0.12 * np.sin(plank * 5.1)[..., None]
+    mid = spread(noise(n, n, 1.2))
+    a = Scan('wood_table_worn', n)
+    grain = Scan('kitchen_wood', 512, turn=1).fill(n, n)
+    color = settle(gray(a.color, 0.35), tone('#8f6d48'), 1.0) * (0.72 + 0.5 * spread(grain.color.mean(-1))[..., None])
     seam = level(np.minimum(yy % 256, 256 - yy % 256), 3, 0)
     color = mix(color, tone('#191008')[None, None], seam * 0.9)
-    worn = level(mid, 0.55, 0.9)
-    color = mix(color, tone('#4a3b2b')[None, None], worn * 0.6)
-    gouge = level(grain, 0.9, 0.97)
-    color *= 1 - gouge[..., None] * 0.4
-    store('wood', color * 1.1, 0.5 + grain * 0.06 + rings * 0.03 - seam * 0.2 - gouge * 0.08, 0.52 + worn * 0.3 + fine * 0.08, 0.0, 18, (512, 512))
+    color = mix(color, color * tone('#a0907a'), level(mid, 0.45, 1.0) * 0.7)
+    store('wood', color, 0.5 - seam * 0.2, np.clip(a.rough * 0.8 + level(mid, 0.55, 0.9) * 0.2, 0.3, 1), 0.0, 18, slope=(a.slope + grain.slope * 0.7) * (1 - seam[..., None]), ao=0.4 + 0.6 * a.ao)
 
 
 def cloth():
     n = 1024
-    yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
-    weave = (np.sin(xx * np.pi / 4) * np.sin(yy * np.pi / 4)) * 0.5 + 0.5
+    a = Scan('Fabric045').fill(n, n)
     fold, mid = spread(noise(n, n, 1.8, (1.0, 0.4))), spread(noise(n, n, 1.3))
-    color = np.ones((n, n, 3), np.float32) * 0.78 * (0.86 + weave[..., None] * 0.12)
+    color = settle(gray(a.color, 0.6), np.full(3, 0.74, np.float32), 1.7)
     stain = level(mid, 0.62, 0.66) * (1 - level(mid, 0.66, 0.95) * 0.6)
-    color = mix(color, tone('#6d5532')[None, None], stain * 0.5)
-    store('cloth', color * (0.75 + fold[..., None] * 0.3), 0.4 + fold * 0.5 + weave * 0.012, np.full((n, n), 0.93, np.float32), 0.0, 22, (512, 512))
+    color = mix(color, color * tone('#93754a'), stain * 0.7)
+    store('cloth', color * (0.78 + fold[..., None] * 0.28), 0.4 + fold * 0.5, np.clip(a.rough, 0.8, 1), 0.0, 22, slope=a.slope, ao=0.4 + 0.6 * a.ao)
 
 
 def skin():
@@ -245,6 +326,8 @@ def skin():
     color = mix(color, tone('#7b6a72')[None, None], level(big, 0.55, 0.95) * 0.5)
     color = mix(color, tone('#2a1113')[None, None], np.clip(c * 1.1, 0, 1) * 0.92)
     color *= 1 - c2[..., None] * 0.18
+    pores, veins = Scan('Leather021').fill(n, n).color.mean(-1), spread(Scan('Leather014', n).color.mean(-1))
+    color *= (0.9 + 0.17 * blur(spread(pores), 0.8)[..., None]) * (0.82 + 0.32 * veins[..., None])
     store('skin', color, 0.6 + mid * 0.08 + fine * 0.03 - c * 0.3 - c2 * 0.05, 0.44 + fine * 0.2 + c * 0.2, 0.0, 22, (512, 512))
 
 
@@ -373,3 +456,5 @@ def torch():
 for make in (wall, floor, ceiling, metal, wood, cloth, skin, decals, torch):
     make()
     print(make.__name__, flush=True)
+for kind in ('normal', 'orm'):
+    (OUT / f'skin-{kind}.webp').unlink()

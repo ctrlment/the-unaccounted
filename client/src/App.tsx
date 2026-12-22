@@ -1,3 +1,5 @@
+import * as THREE from 'three'
+import { Body, rest } from './rig'
 import { ReactNode, useEffect, useRef, useState } from 'react'
 import { GH, GW, ROOM_NAMES, ROOM_X, ROOM_Y, doors, grid, toCell } from '../../shared/map'
 import { Difficulty, ItemKind, SYMBOL_COUNT } from '../../shared/types'
@@ -149,7 +151,8 @@ function Menu() {
 const Credits = () => <section className="sheet">
   <h2>Credits</h2>
   <p>Built for Curtis, with Claude.</p>
-  <p>The building, characters, materials and documents were made for this game.</p>
+  <p>The building, characters and documents were made for this game.</p>
+  <p>Surfaces are built from photo scans by Poly Haven and ambientCG, both public domain. Walking, creeping and running come from the Carnegie Mellon Graphics Lab motion capture database, mocap.cs.cmu.edu, created with funding from NSF EIA-0196217.</p>
   <p>Antique camera by UX3D and teacup from the Khronos glTF samples, both public domain. Many of the sounds are recordings from the FilmCow Royalty Free Sound Effects Library.</p>
   <p>Drawn with three.js. Lettering is Barlow Condensed by Jeremy Tribby and Special Elite by Astigmatic.</p>
   <Button onClick={() => set({ screen: 'menu' })}>Back</Button>
@@ -586,5 +589,5 @@ function Results() {
   </section>
 }
 
-export const testHandle = () => ({ engine, state, set, send, audio: () => audio, AudioEngine, sounds })
+export const testHandle = () => ({ engine, state, set, send, audio: () => audio, AudioEngine, sounds, THREE, Body, rest })
 if (import.meta.env.VITE_TEST === '1') (window as unknown as { game: typeof testHandle }).game = testHandle
