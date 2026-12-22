@@ -26,13 +26,13 @@ var ROOM_NAMES = [
 var ROOM = { archive: 0, observation: 1, ward: 2, lab: 3, containment: 4, vault: 5, maintenance: 6, hall: 7, morgue: 8 };
 var LAYOUTS = [
   ["BBBBTBBBL", ".........", ".BB...BB.", ".........", ".BB.T.BB.", "T........", "T..L....T"],
-  ["L.MMMMM.L", ".........", "..T...T..", ".........", "..T...T..", ".........", "C.......C"],
+  ["L.MMMMM.L", "......k..", "..T...T..", ".........", "..T...T..", ".........", "C.......C"],
   ["bpbpbpb.L", ".........", "........T", ".........", "........T", ".........", "bpb...b.L"],
   ["SS.....SL", "T........", "T..TTT...", "T........", "T..TTT...", ".........", "SL.....CC"],
   ["C.......C", ".........", "...XXX...", "...XXX...", "...XXX...", ".........", "T.......T"],
   ["BBB...BBB", ".........", "..B.B.B.T", "........T", "..B.B.B.T", ".........", "BBB...BBB"],
   ["CC.....SL", ".........", "..GGG....", "..GGG....", ".........", "T.......C", "T..CC...L"],
-  ["L.......L", ".........", ".T.....T.", ".........", ".........", "C.......C", "C.......C"],
+  ["L.......L", ".........", ".RR...hh.", ".........", ".........", "C.......C", "C.......C"],
   ["SSS...SSL", ".........", "..b...b..", ".........", "..b...b..", ".........", "T.C...T.L"]
 ];
 var grid = Array.from({ length: GH }, () => Array(GW).fill("#"));
@@ -193,7 +193,7 @@ var TUNING = {
   afraid: { damage: 55, chase: 4.15, walk: 2.1, view: 16, wake: 28, bleed: 60 },
   nightmare: { damage: 100, chase: 4.45, walk: 2.5, view: 19, wake: 14, bleed: 40 }
 };
-var SCARES = ["figure", "crossing", "slam", "phone", "knock", "steps", "locker", "mannequin", "blackout", "face", "television", "double", "creak", "chair", "outage"];
+var SCARES = ["figure", "crossing", "slam", "phone", "knock", "steps", "locker", "mannequin", "blackout", "face", "television", "double", "creak", "chair", "outage", "glimpse", "breath", "lull"];
 var SHARED = /* @__PURE__ */ new Set(["slam", "phone", "blackout", "locker", "creak", "outage"]);
 var Game = class _Game {
   time = 0;
@@ -215,6 +215,8 @@ var Game = class _Game {
   revives = 0;
   pending = null;
   recent = [];
+  memory = /* @__PURE__ */ new Map();
+  watching = null;
   pinged = /* @__PURE__ */ new Map();
   escaped = [];
   lost = [];
@@ -989,18 +991,40 @@ All subjects listed as present on the night of the sealing. All subjects listed 
     m.gx = m.x;
     m.gz = m.z;
   }
+  recall(id, kind) {
+    const key = `${id}:${kind}`;
+    let m = this.memory.get(key);
+    if (!m) this.memory.set(key, m = { times: 0, worked: 0 });
+    return m;
+  }
+  react() {
+    const w = this.watching;
+    if (!w) return;
+    const p = this.players.get(w.id);
+    if (!p || this.time > w.until) return void (this.watching = null);
+    const spun = Math.abs(Math.atan2(Math.sin(p.yaw - w.yaw), Math.cos(p.yaw - w.yaw)));
+    if (p.run || p.hide >= 0 || spun > 1.6) {
+      this.recall(w.id, w.kind).worked++;
+      this.watching = null;
+    }
+  }
+  pause() {
+    const calm = [...this.players.values()].filter((p) => !p.monster).length > 1 ? 24 : 28;
+    return 12 + Math.min(85, -Math.log(1 - this.rand() * 0.985) * calm);
+  }
   weigh(kind, p, alone, dark) {
     if (this.recent.includes(kind)) return 0;
-    const hid = this.hideUse.reduce((a, b) => a + b, 0);
-    const solitary = kind === "steps" || kind === "double" || kind === "chair" || kind === "figure";
+    const solitary = kind === "steps" || kind === "double" || kind === "chair" || kind === "figure" || kind === "breath" || kind === "glimpse";
     let w = solitary && alone ? 2.4 : 1;
     if (kind === "double" && this.players.size < 2) return 0;
     if ((kind === "blackout" || kind === "outage") && !this.world.power) return 0;
-    if (kind === "locker") w *= 0.6 + Math.min(2, hid * 0.35);
-    if ((kind === "knock" || kind === "creak") && dark) w *= 1.6;
+    if (kind === "lull") return p.hide >= 0 || this.time - p.hidAt < 40 ? 3 : 0.4;
+    if (kind === "locker") w *= 0.6 + Math.min(2, this.hideUse.reduce((a, b) => a + b, 0) * 0.35);
+    if ((kind === "knock" || kind === "creak" || kind === "breath") && dark) w *= 1.6;
     if (kind === "face") w *= this.tension > 60 ? 1 : 0.15;
     if (kind === "crossing" && p.run) w *= 1.8;
-    return w;
+    const m = this.recall(p.id, kind);
+    return w * (1 + Math.min(1.5, m.worked * 0.5)) / (1 + m.times * 0.7);
   }
   direct(dt) {
     const alive = this.active().filter((p2) => p2.online);
@@ -1010,19 +1034,25 @@ All subjects listed as present on the night of the sealing. All subjects listed 
     const unlit = (p2) => !p2.light || p2.battery <= 0;
     const stress = alive.reduce((n, p2) => n + (unlit(p2) ? 0.5 : 0) + (isolation(p2) > 12 ? 0.35 : 0) + (p2.hide >= 0 ? 0.3 : 0), 0) / alive.length;
     this.tension = Math.max(0, this.tension + dt * (calm ? 1 + stress : -2));
+    this.react();
     if (this.pending) {
       if (!calm) this.pending = null;
       else if (this.time >= this.pending.at) {
         const { kind: kind2, id } = this.pending;
         this.pending = null;
         this.scare(kind2, id);
+        const p2 = this.players.get(id);
+        if (p2) {
+          this.recall(id, kind2).times++;
+          this.watching = { kind: kind2, id, until: this.time + 3, yaw: p2.yaw };
+        }
       }
       return;
     }
     this.nextScare -= dt * (1 + stress * 0.4);
     if (this.nextScare > 0 || !calm) return;
     if (this.rand() < 0.2 && this.tension < 120) {
-      this.nextScare = 25 + this.rand() * 25;
+      this.nextScare = this.pause();
       if (this.rand() < 0.5) this.emit(null, { type: "hush", seconds: 6 });
       return;
     }
@@ -1031,7 +1061,7 @@ All subjects listed as present on the night of the sealing. All subjects listed 
     let roll = this.rand() * weights.reduce((a, b) => a + b, 0);
     const kind = SCARES[Math.max(0, weights.findIndex((w) => (roll -= w) <= 0))];
     this.recent = [...this.recent.slice(-4), kind];
-    this.nextScare = 22 + this.rand() * 40;
+    this.nextScare = this.pause();
     this.tension = 0;
     const hush = this.rand() < 0.6 ? 3 + this.rand() * 3 : 0;
     if (hush) this.emit(p.id, { type: "hush", seconds: hush });
@@ -1052,6 +1082,15 @@ All subjects listed as present on the night of the sealing. All subjects listed 
       if (d < 4) return void (this.nextScare = 4);
       x += fx * d;
       z += fz * d;
+    } else if (kind === "glimpse") {
+      const side = this.rand() < 0.5 ? 1 : -1, a = p.yaw + side * (1.05 + this.rand() * 0.35);
+      const gx = -Math.sin(a), gz = -Math.cos(a), d = cast(gx, gz, 7);
+      if (d < 3) return void (this.nextScare = 4);
+      x += gx * d;
+      z += gz * d;
+    } else if (kind === "breath") {
+      x -= fx * 1.1;
+      z -= fz * 1.1;
     } else if (kind === "slam") {
       const near = doors.filter((o) => this.world.open[o.id] && o.id !== EXIT_DOOR && !this.blocked(o.id)).map((o) => ({ o, d: Math.hypot(toWorld(o.x) - p.x, toWorld(o.y) - p.z) })).filter((o) => o.d < 9).sort((a, b) => a.d - b.d)[0];
       if (!near) return void (this.nextScare = 4);
@@ -1386,7 +1425,12 @@ var TYPES = {
   ".json": "application/json",
   ".png": "image/png",
   ".webp": "image/webp",
-  ".woff2": "font/woff2"
+  ".woff2": "font/woff2",
+  ".mp3": "audio/mpeg",
+  ".glb": "model/gltf-binary",
+  ".ktx2": "image/ktx2",
+  ".wasm": "application/wasm",
+  ".bin": "application/octet-stream"
 };
 var http = createServer(async (req, res) => {
   const path = decodeURIComponentSafe((req.url ?? "/").split("?")[0]);
@@ -1401,7 +1445,7 @@ var http = createServer(async (req, res) => {
   try {
     const body = await readFile(file);
     res.setHeader("Content-Type", TYPES[extname(file)] ?? "application/octet-stream");
-    res.setHeader("Cache-Control", path.startsWith("/assets/") ? "public, max-age=31536000, immutable" : path.startsWith("/tex/") ? "public, max-age=86400" : "no-cache");
+    res.setHeader("Cache-Control", path.startsWith("/assets/") ? "public, max-age=31536000, immutable" : /^\/(tex|gpu|level|models|props|audio|basis)\//.test(path) ? "public, max-age=86400" : "no-cache");
     res.end(body);
   } catch {
     res.writeHead(404, { "Content-Type": "text/plain" }).end("Not found");
@@ -1492,11 +1536,19 @@ io.on("connection", (socket) => {
     detach(false);
   });
 });
+var TICK = 0.05;
 var last = performance.now();
+var owed = 0;
 setInterval(() => {
   const now = performance.now();
-  const dt = Math.min(0.25, (now - last) / 1e3);
+  owed = Math.min(0.5, owed + (now - last) / 1e3);
   last = now;
+  while (owed >= TICK) {
+    owed -= TICK;
+    advance(TICK);
+  }
+}, 25);
+function advance(dt) {
   for (const room of [...rooms.values()]) {
     try {
       room.tick(dt);
@@ -1508,7 +1560,7 @@ setInterval(() => {
     room.emptySince = room.online.length ? 0 : room.emptySince + dt;
     if (room.emptySince > 90) rooms.delete(room.code);
   }
-}, 50);
+}
 http.listen(PORT, HOST, () => console.log(`The Unaccounted is listening on http://localhost:${PORT}`));
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => {
   io.close();
