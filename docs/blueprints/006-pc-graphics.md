@@ -8,7 +8,7 @@ Use a strong graphics card for things a player notices.
 
 ## Approach
 
-1. New tier, Extreme. It draws at least 1.25 times the screen's resolution, uses a 4096 shadow map and lets the nearest friend's flashlight cast shadows.
+1. New tier, Extreme. It draws at least 1.5 times the screen's resolution, uses a 4096 shadow map and lets the nearest friend's flashlight cast shadows.
 2. `client/src/mirror.ts` draws the scene from below the floor. The floor shows that picture, sharp where it is wet and blurred where it is dry. Ultra and Extreme.
 3. `client/src/post.ts` calculates corner shading at half size and, on Extreme, how much flashlight each point in the air catches. Furniture casts shadows through the beam. Bright lamps glow on Ultra and Extreme.
 4. High and above add a fine scratched and pitted layer to surfaces within six metres.

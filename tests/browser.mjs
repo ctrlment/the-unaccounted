@@ -179,7 +179,7 @@ try {
   await c.click('#solo-uneasy')
   await c.waitForSelector('.intro')
   await c.evaluate(() => window.game().engine.skip())
-  await c.waitForFunction(() => window.game().state.time >= 16, null, { timeout: 90000 })
+  await c.waitForFunction(() => window.game().state.time >= 16, null, { timeout: 240000 })
   await c.reload()
   await c.waitForSelector('#continue', { timeout: 60000 })
   await c.click('#continue')

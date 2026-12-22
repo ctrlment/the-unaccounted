@@ -41,11 +41,19 @@
 
 On Low the same views went from 2.22, 3.33, 1.89 and 2.44 to 2.00, 3.00, 1.78 and 2.11, about 10% slower. The Remnant or another player in view adds up to 68,000 triangles with shadows.
 
-60 frames a second, and 120 on an RTX 5070, are targets nobody has measured yet.
+### On a real graphics card
+
+22 December 2026. RTX 5070, 28 thread processor, Windows, Chrome, 165 Hz screen, window of 1667 x 956. Version 0.4.0, Extreme, drawn at 2083 x 1195. Built-in benchmark, 25 seconds.
+
+| Average | Slowest 1% | Graphics card per frame |
+| --- | --- | --- |
+| 164.9 FPS | 153.6 FPS | 3.43 ms |
+
+The screen's refresh rate was the limit. Version 0.4.1 raises Extreme from 1.25 to 1.5 times the screen's resolution. No other real graphics card has been measured. 60 frames a second on weaker computers and phones is still a target.
 
 ## Known limits
 
 - Full matches have been tested with one, two and six players. The six were test programs, four of them on a bad connection
 - Real iPhones, Android phones and controllers have not been tested. Phone play was tested in Chrome at phone size with simulated touch
-- The first visit downloads about 16 MB
+- The first visit downloads about 17 MB
 - Sound was measured by computer. Nobody has listened to the mix yet

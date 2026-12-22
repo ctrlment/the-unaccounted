@@ -30,7 +30,7 @@ const QUALITY = {
   medium: { least: 0, ratio: 1.25, shine: 1, shadow: 768, dust: 90, post: 0, fine: 0, mirror: 0 },
   high: { least: 0, ratio: 1.6, shine: 1, shadow: 1536, dust: 160, post: 1, fine: 1, mirror: 0 },
   ultra: { least: 0, ratio: 2, shine: 1, shadow: 2048, dust: 260, post: 2, fine: 1, mirror: 0.5 },
-  extreme: { least: 1.25, ratio: 2, shine: 1, shadow: 4096, dust: 260, post: 3, fine: 1, mirror: 0.75 }
+  extreme: { least: 1.5, ratio: 2, shine: 1, shadow: 4096, dust: 260, post: 3, fine: 1, mirror: 0.75 }
 }
 const suggest = (device: string) => {
   if (/RTX (50[7-9]|40[89])\d/.test(device)) return 'extreme'
