@@ -43,13 +43,14 @@ On Low the same views went from 2.22, 3.33, 1.89 and 2.44 to 2.00, 3.00, 1.78 an
 
 ### On a real graphics card
 
-22 December 2026. RTX 5070, 28 thread processor, Windows, Chrome, 165 Hz screen, window of 1667 x 956. Version 0.4.0, Extreme, drawn at 2083 x 1195. Built-in benchmark, 25 seconds.
+22 December 2026. RTX 5070, 28 thread processor, Windows, Chrome, 165 Hz screen, window of 1667 x 956. Extreme. Built-in benchmark, 25 seconds.
 
-| Average | Slowest 1% | Graphics card per frame |
-| --- | --- | --- |
-| 164.9 FPS | 153.6 FPS | 3.43 ms |
+| Version | Drawn at | Average | Slowest 1% | Graphics card per frame |
+| --- | --- | --- | --- | --- |
+| 0.4.0 | 2083 x 1195 | 164.9 FPS | 153.6 FPS | 3.43 ms |
+| 0.4.1 | 2500 x 1434 | 165.0 FPS | 157.5 FPS | 3.27 ms |
 
-The screen's refresh rate was the limit. Version 0.4.1 raises Extreme from 1.25 to 1.5 times the screen's resolution. No other real graphics card has been measured. 60 frames a second on weaker computers and phones is still a target.
+The screen's refresh rate was the limit. No other real graphics card has been measured. 60 frames a second on weaker computers and phones is still a target.
 
 ## Known limits
 
