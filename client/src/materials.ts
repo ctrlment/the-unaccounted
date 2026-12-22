@@ -46,7 +46,7 @@ export async function loadMaterials(renderer: THREE.WebGLRenderer, step: () => v
   const gl = renderer.getContext(), info = gl.getExtension('WEBGL_debug_renderer_info')
   const software = /llvmpipe|swiftshader|software|basic render/i.test(String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)))
   try {
-    if (software) throw new Error('software rendering')
+    if (software || import.meta.env.MODE === 'solo') throw new Error('compressed textures are off')
     ktx = new KTX2Loader().setTranscoderPath(base('basis/')).detectSupport(renderer)
     await ktx.loadAsync(base('gpu/cloth-orm.ktx2'))
   } catch {
