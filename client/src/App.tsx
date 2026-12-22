@@ -377,7 +377,7 @@ function Hud() {
       })}
     </ul>
     <div className="says" aria-live="polite">
-      {s.says.map(t => <p key={t.id}>{t.text}</p>)}
+      {(s.me?.status === 'down' ? s.says.filter(t => !t.text.startsWith('You are down')).slice(-1) : s.says).map(t => <p key={t.id}>{t.text}</p>)}
       {s.chat.map(t => <p key={'c' + t.id} className="chat"><b>{t.name}</b> {t.text}</p>)}
     </div>
     {alive && !panel && <div className="dot" data-on={!!prompt} />}

@@ -1,6 +1,6 @@
 {
   "name": "the-unaccounted",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -19,7 +19,8 @@
     "assets:textures": "sh tools/pack-textures.sh",
     "assets:materials": "python3 tools/make_textures.py && sh tools/pack-textures.sh",
     "assets:motion": "python3 tools/motion.py",
-    "test:motion": "node tests/motion.mjs"
+    "test:motion": "node tests/motion.mjs",
+    "test:listen": "node tests/listen.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",

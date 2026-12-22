@@ -434,6 +434,7 @@ export class Game {
     if (!spot || !this.near(p, spot) || w.twin) return
     if (!w.power) return this.say(p.id, 'The lever moves, but nothing answers. It needs power.')
     const span = this.leverWindow()
+    if (w.levers[n] - this.time > span - 3) return
     w.levers[n] = this.time + span
     this.worldDirty = true
     this.sfx('lever', spot.x, spot.z)

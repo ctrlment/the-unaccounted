@@ -70,7 +70,7 @@ export const useStore = <T,>(pick: (s: State) => T): T =>
 let serial = 0
 export const say = (text: string) => {
   const id = ++serial
-  set({ says: [...state.says.slice(-2), { id, text }] })
+  set({ says: [...state.says.filter(s => s.text !== text).slice(-2), { id, text }] })
   setTimeout(() => set({ says: state.says.filter(s => s.id !== id) }), 6500)
 }
 export const pushChat = (name: string, text: string) => {

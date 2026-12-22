@@ -28,6 +28,7 @@ const impulse = (c: BaseAudioContext, seconds: number, decay: number, dull: numb
 }
 
 export class AudioEngine {
+  readonly limit: AudioNode
   readonly buses: Record<Bus | 'master', GainNode>
   private readonly small: ConvolverNode
   private readonly large: ConvolverNode
@@ -40,6 +41,7 @@ export class AudioEngine {
   private effects: AudioBuffer | null = null
   private readonly last = new Map<string, number>()
   private hushed = 0
+  private far = false
   private beat = 0
   private lung = 0
   hrtf = true
@@ -54,11 +56,30 @@ export class AudioEngine {
       g.connect(to)
       return g
     }
-    const limit = c.createDynamicsCompressor()
-    limit.threshold.value = -10
-    limit.ratio.value = 8
-    limit.connect(c.destination)
-    const master = gain(1, limit)
+    const shape = (f: (x: number) => number) => {
+      const w = c.createWaveShaper(), curve = new Float32Array(2049)
+      for (let i = 0; i < curve.length; i++) curve[i] = f((i / 1024 - 1) * 1)
+      w.curve = curve
+      return w
+    }
+    const filter = (type: BiquadFilterType, freq: number, amount: number, q = 0.7) => {
+      const f = c.createBiquadFilter()
+      f.type = type
+      f.frequency.value = freq
+      f.gain.value = amount
+      f.Q.value = q
+      return f
+    }
+    const squash = (threshold: number, ratio: number, attack: number, release: number, knee: number) => {
+      const d = c.createDynamicsCompressor()
+      Object.entries({ threshold, ratio, attack, release, knee }).forEach(([k, v]) => { (d[k as 'ratio'] as AudioParam).value = v })
+      return d
+    }
+    const ceiling = this.limit = shape(x => Math.abs(x) < 0.7 ? x : Math.sign(x) * (0.7 + 0.19 * Math.tanh((Math.abs(x) - 0.7) / 0.19)))
+    ceiling.connect(c.destination)
+    const chain: AudioNode[] = [filter('highpass', 38, 0), filter('lowshelf', 135, -6), filter('peaking', 2300, 3.5, 0.5), filter('highshelf', 6500, 4), squash(-13, 1.6, 0.012, 0.25, 12), squash(-7, 20, 0.001, 0.09, 2), gain(0.74, ceiling)]
+    chain.slice(0, -1).forEach((n, i) => n.connect(chain[i + 1]))
+    const master = gain(1, chain[0])
     this.buses = { master, effects: gain(1, master), ambience: gain(1, master), music: gain(1, master) }
     this.hiss = c.createBuffer(1, c.sampleRate * 2, c.sampleRate)
     const h = this.hiss.getChannelData(0)
@@ -90,7 +111,9 @@ export class AudioEngine {
       lp.connect(to)
       o.start()
     })
-    drone([41.2, 43.7, 61.7, 65.1], 'sawtooth', 150, this.layers.dread, 0.5)
+    const grit = shape(x => Math.tanh(x * 2.4) * 0.6)
+    grit.connect(this.layers.dread)
+    drone([41.2, 43.7, 61.7, 65.1], 'sawtooth', 210, grit, 0.5)
     const gate = c.createGain(), beat = c.createOscillator()
     gate.gain.value = 0.5
     beat.type = 'triangle'
@@ -118,6 +141,9 @@ export class AudioEngine {
       return f
     }
     noise(this.layers.rain, 1900, 0.4)
+    const room = gain(0.11, this.layers.air)
+    noise(room, 2400, 0.4)
+    noise(room, 620, 0.7)
     this.breathFilter = noise(this.layers.breath, 900, 1.4)
   }
 
@@ -155,7 +181,7 @@ export class AudioEngine {
     const p = c.createPanner()
     p.panningModel = this.hrtf ? 'HRTF' : 'equalpower'
     p.distanceModel = 'inverse'
-    p.refDistance = 1.8
+    p.refDistance = this.far ? 7 : 1.8
     p.rolloffFactor = 1.35
     p.maxDistance = 60
     p.positionX.value = v.at.x
@@ -164,7 +190,7 @@ export class AudioEngine {
     if (this.blocked(v.at.x, v.at.z)) {
       const wall = c.createBiquadFilter()
       wall.type = 'lowpass'
-      wall.frequency.value = 520
+      wall.frequency.value = this.far ? 1100 : 620
       wall.Q.value = 0.5
       g.gain.value *= 0.62
       g.connect(wall).connect(p)
@@ -247,11 +273,11 @@ export class AudioEngine {
       set('pulse', quiet ? 0.0001 : Math.max(0, o.tension - 0.45) * 0.16, 1)
     }
     if (o.chase !== undefined) set('chase', o.chase * 0.085, o.chase ? 0.25 : 1.4)
-    if (o.hum !== undefined) set('hum', quiet ? 0.0001 : o.hum * 0.02, 0.3)
+    if (o.hum !== undefined) set('hum', quiet ? 0.0001 : o.hum * 0.03, 0.3)
     if (o.inside !== undefined) {
-      set('air', quiet ? 0.0001 : o.inside * 0.1)
-      set('fan', quiet ? 0.0001 : o.inside * 0.05 * (o.hum ?? 0))
-      set('drips', quiet ? 0.0001 : o.inside * 0.13)
+      set('air', quiet ? 0.0001 : o.inside * 0.14)
+      set('fan', quiet ? 0.0001 : o.inside * 0.09 * (o.hum ?? 0))
+      set('drips', quiet ? 0.0001 : o.inside * 0.22)
     }
     if (o.corridor !== undefined) {
       this.smallGain.gain.setTargetAtTime(0.32 * (1 - o.corridor * 0.7), t, 0.4)
@@ -275,24 +301,31 @@ export class AudioEngine {
     if (distance > 15 || this.beat > 0) return
     this.beat = 0.42 + distance * 0.05
     const gain = 0.8 * (1 - distance / 16)
-    this.tone({ gain }, 62, 38, 0.13)
+    this.tone({ gain: gain * 0.22 }, 150, 90, 0.07, 'triangle')
+    this.tone({ gain }, 66, 44, 0.13)
     this.tone({ gain: gain * 0.7, delay: 0.16 }, 54, 34, 0.13)
   }
 
   step(at: Point | undefined, run: boolean, ground: Ground = 'tile') {
-    const gain = (run ? 0.55 : 0.24) * (0.8 + Math.random() * 0.4), k = 0.9 + Math.random() * 0.25
+    const gain = (run ? 0.66 : 0.38) * (0.8 + Math.random() * 0.4), k = 0.9 + Math.random() * 0.25
     this.burst({ at, gain: gain * 0.8 }, 230 * k, 1.2, 0.1, 'lowpass', 70)
     if (ground === 'metal') {
       this.sample('metalHit', { at, gain: gain * 0.2, rate: 1.5 })
       this.sample('tap', { at, gain: gain * 0.7, rate: 0.9 })
     } else {
-      this.sample('tap', { at, gain: gain * 0.62, rate: 0.72 })
+      this.sample('tap', { at, gain: gain * 0.8, rate: 0.72 })
       this.burst({ at, gain: gain * 0.2, delay: 0.03 }, 2100 * k, 1.4, 0.05)
     }
     if (ground === 'wet') this.sample('splash', { at, gain: gain * 0.85, rate: 1.25 })
   }
 
-  play(kind: string, at?: Point) {
+  play(kind: string, at?: Point, far = false) {
+    this.far = far
+    this.sound(kind, at)
+    this.far = false
+  }
+
+  private sound(kind: string, at?: Point) {
     const soft = state.settings.scares === 'reduced' ? 0.4 : 1
     const s = (n: Sample, gain: number, delay = 0, rate = 1) => this.sample(n, { at, gain, delay, rate })
     switch (kind) {
@@ -311,7 +344,7 @@ export class AudioEngine {
       case 'alarm': for (let i = 0; i < 4; i++) this.tone({ at, gain: 0.45, delay: i * 0.4 }, 620, 480, 0.35, 'square'); break
       case 'power': this.tone({ at, gain: 0.9 }, 28, 110, 2.6, 'sawtooth'); s('metalHit', 0.6, 0.2, 0.6); if (this.loops.get('motor')) { const m = this.ctx.createBufferSource(); m.buffer = this.loops.get('motor')!; m.connect(this.outlet({ at, gain: 1.4 })); m.start(this.ctx.currentTime + 0.8) } break
       case 'purge': for (let i = 0; i < 6; i++) this.tone({ gain: 0.16, delay: i * 1.1 }, 210, 420, 1, 'sawtooth'); break
-      case 'tread': this.tone({ at, gain: 1 }, 74, 34, 0.24); s('thud', 0.9, 0, 0.7); s('tap', 0.5, 0.02, 0.55); break
+      case 'tread': this.tone({ at, gain: 1 }, 74, 34, 0.24); s('thud', 0.9, 0, 0.7); s('tap', 0.95, 0.02, 0.55); break
       case 'wake': this.tone({ gain: 0.3 }, 46, 30, 3.5, 'sawtooth'); s('drag', 0.8, 0.6, 0.6); break
       case 'scream':
         this.tone({ at, gain: 1.2 * soft }, 420, 1250, 0.9, 'sawtooth')
@@ -384,7 +417,7 @@ export const volume = () => {
 }
 export const play = (kind: string, at?: Point, near = true) => {
   if (words[kind] && near) caption(words[kind])
-  engine?.play(kind, at)
+  engine?.play(kind, at, !near)
 }
 export const step = (at: Point | undefined, run: boolean, ground?: Ground) => engine?.step(at, run, ground)
 export const listen = (x: number, z: number, yaw: number) => engine?.listen(x, z, yaw)

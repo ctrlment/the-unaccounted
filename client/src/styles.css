@@ -199,3 +199,4 @@ output { font: 400 34px var(--type); text-align: center; background: #0d1f17; co
 .bench { display: grid; gap: 8px; }
 .bench pre { margin: 0; padding: 12px; background: #0a0f0f; font: 14px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
 .benching { position: absolute; left: var(--left); bottom: var(--bottom); }
+@media (max-width: 620px) { .hud:not(.touch) .meters { bottom: calc(var(--bottom) + 46px); } }
